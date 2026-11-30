@@ -805,7 +805,7 @@ void SetupMQTTClient() {
         MQTTclient.announce("EV Remaining SoC", "sensor", SOC_PCT);
     }
     MQTTclient.announce("EV Time Until Full", "sensor",
-        ", \"device_class\":\"duration\", \"unit_of_measurement\":\"m\", \"value_template\":\"{{ none if (value | int == -1) else (value | int / 60) | round }}\"");
+        ", \"device_class\":\"duration\", \"unit_of_measurement\":\"min\", \"value_template\":\"{{ none if (value | int == -1) else (value | int / 60) | round }}\"");
     {
         const char *EN_OR_NONE = ", \"device_class\":\"energy\", \"unit_of_measurement\":\"Wh\", \"value_template\":\"{{ none if (value | int == -1) else (value | int) }}\"";
         MQTTclient.announce("EV Energy Capacity", "sensor", EN_OR_NONE);
