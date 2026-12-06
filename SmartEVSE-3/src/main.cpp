@@ -168,6 +168,17 @@ EXT hw_timer_t * timerA;
 esp_adc_cal_characteristics_t * adc_chars_CP;
 
 uint8_t ActivationMode = 0, ActivationTimer = 0;
+// Additional activation attempts after a SMART-mode power shortage.
+static bool RecoveryActivation = false;
+static uint8_t RecoveryActivationRetries = 0;
+static constexpr uint8_t RECOVERY_ACTIVATION_RETRIES = 2;
+static constexpr uint8_t RECOVERY_ACTIVATION_DELAY = 60;
+
+static void resetRecoveryActivation() {
+    if (RecoveryActivation) ActivationMode = 255;
+    RecoveryActivation = false;
+    RecoveryActivationRetries = 0;
+}
 volatile uint16_t adcsample = 0;
 volatile uint16_t ADCsamples[25];                                           // declared volatile, as they are used in a ISR
 volatile uint8_t sampleidx = 0;
@@ -471,6 +482,8 @@ void setMode(uint8_t NewMode) {
     if (LoadBl <2 && !MainsMeter.Type && NewMode != MODE_NORMAL)
         return;
 
+    if (NewMode != Mode) resetRecoveryActivation();
+
     // Take care of extra conditionals/checks for custom features
     setAccess(DelayedStartTime.epoch2 ? OFF : ON); //if DelayedStartTime not zero then we are Delayed Charging
     if (NewMode == MODE_SOLAR) {
@@ -636,6 +649,7 @@ void setState(uint8_t NewState) { //c
             timerAlarmEnable(timerA);                                           // Re-enable alarm in case it was disabled by a single-shot fire
 
             if (NewState == STATE_A) {
+                resetRecoveryActivation();
                 ModemStage = 0;                                                 // Start modem if EV connects
                 clearErrorFlags(LESS_6A);
                 setChargeDelay(0);
@@ -682,6 +696,7 @@ void setState(uint8_t NewState) { //c
             timerAlarmWrite(timerA, PWM_95, false);                             // Enable Timer alarm, set to diode test (95%)
             break;
         case STATE_C:                                                           // State C2
+            resetRecoveryActivation();
             ActivationMode = 255;                                               // Disable ActivationMode
             LCDTimer = 0;
             // Here at State C we actually switch the contactors,
@@ -737,9 +752,10 @@ void setAccess(uint8_t Access) { //c
 void setAccess(AccessStatus_t Access) { //c
     AccessStatus = Access;
     if (Access == OFF || Access == PAUSE) {
+        resetRecoveryActivation();
         //TODO:setStatePowerUnavailable() ?
         if (State == STATE_C) setState(STATE_C1);                               // Determine where to switch to.
-        else if (State != STATE_C1 && (State == STATE_B || State == STATE_MODEM_REQUEST || State == STATE_MODEM_WAIT || State == STATE_MODEM_DONE || State == STATE_MODEM_DENIED)) setState(STATE_B1);
+        else if (State != STATE_C1 && (State == STATE_B || State == STATE_ACTSTART || State == STATE_MODEM_REQUEST || State == STATE_MODEM_WAIT || State == STATE_MODEM_DONE || State == STATE_MODEM_DENIED)) setState(STATE_B1);
     }
 
     //make AccessStatus and CardOffset persistent on reboot
@@ -1407,6 +1423,12 @@ void Timer1S_singlerun(void) {
 
     if ( (ErrorFlags & (LESS_6A) ) && (LoadBl < 2) && (IsCurrentAvailable())) {
         clearErrorFlags(LESS_6A);                                         // Clear Errors if there is enough current available, and Load Balancing is disabled or we are Master
+        // Arm once per recovery episode; repeated shortages must not refill the budget.
+        if (!RecoveryActivation && Mode == MODE_SMART && LoadBl == 0 &&
+            State == STATE_B1 && AccessStatus == ON && ErrorFlags == NO_ERROR) {
+            RecoveryActivation = true;
+            RecoveryActivationRetries = RECOVERY_ACTIVATION_RETRIES;
+        }
         _LOG_I("No power/current Errors Cleared.\n");
     }
 
@@ -2424,7 +2446,9 @@ void Timer10ms_singlerun(void) {
                 else
 #endif
                     setState(STATE_B);                                          // switch to State B
-                ActivationMode = 30;                                        // Activation mode is triggered if state C is not entered in 30 seconds.
+                if (!RecoveryActivation || RecoveryActivationRetries > 0)
+                    ActivationMode = 30;                                    // Activation mode is triggered if state C is not entered in 30 seconds.
+                else ActivationMode = 255;
                 AccessTimer = 0;
             } else setErrorFlags(LESS_6A);                                   // Not enough power available
         } else if (pilot == PILOT_9V && State != STATE_B1 && State != STATE_COMM_B && AccessStatus == ON) {
@@ -2475,7 +2499,12 @@ void Timer10ms_singlerun(void) {
         } else if (pilot == PILOT_9V) {
 
             StateTimer = 0;                                                 // Reset State B->C transition timer
-            if (ActivationMode == 0) {
+            if (ActivationMode == 0 && (!RecoveryActivation ||
+                (Mode == MODE_SMART && LoadBl == 0 && AccessStatus == ON &&
+                 ErrorFlags == NO_ERROR && ChargeDelay == 0 && !CPDutyOverride &&
+                 MainsMeter.Type && MainsMeter.Timeout &&
+                 (!EVMeter.Type || EVMeter.Timeout) &&
+                 (!CircuitMeter.Type || CircuitMeter.Timeout) && IsCurrentAvailable()))) {
                 setState(STATE_ACTSTART);
                 ActivationTimer = 3;
                 SetCPDuty(0);                                               // PWM off,  channel 0, duty cycle 0%
@@ -2508,7 +2537,15 @@ void Timer10ms_singlerun(void) {
 
     if (State == STATE_ACTSTART && ActivationTimer == 0) {
         setState(STATE_B);                                                  // Switch back to State B
-        ActivationMode = 255;                                               // Disable ActivationMode
+        if (RecoveryActivation && RecoveryActivationRetries > 0 &&
+            Mode == MODE_SMART && LoadBl == 0 && AccessStatus == ON &&
+            ErrorFlags == NO_ERROR) {
+            --RecoveryActivationRetries;
+            ActivationMode = RECOVERY_ACTIVATION_DELAY;
+            _LOG_I("Scheduling EV recovery activation retry.\n");
+        } else {
+            ActivationMode = 255;                                           // Disable ActivationMode
+        }
     }
 
     if (State == STATE_COMM_C_OK) {
