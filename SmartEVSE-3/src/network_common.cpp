@@ -2657,6 +2657,7 @@ void network_loop() {
             wifiDriverReload(nw == 2 ? "netwatchdog: link probes dead" : "netwatchdog: dns dead");
         }
         reapIdleHttpConns();
+        ch390_link_supervise();     // reset the CH390 while the link stays down
     }
 
     mg_mgr_poll(&mgr, 100);                                                     // TODO increase this parameter to up to 1000 to make loop() less greedy
