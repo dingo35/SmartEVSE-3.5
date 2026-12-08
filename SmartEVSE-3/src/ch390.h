@@ -205,6 +205,10 @@ esp_err_t ch390_eth_init(void);
 // Get the Ethernet IP address string (empty if no IP).
 const char* ch390_get_ip(void);
 
+// Link supervisor: call once per second from the main loop. 
+// Resets the CH390 if the link stays down.
+void ch390_link_supervise(void);
+
 // Runtime flags
 extern bool EthPresent;     // true if CH390D chip was detected at boot
 extern bool EthConnected;   // true if Ethernet link is up
