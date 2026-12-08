@@ -882,6 +882,17 @@ bool forceUpdate(const char* firmwareURL, bool validate) {
 }
 
 
+// Point downloadUrl at the signed firmware of one release.
+void setDownloadUrl(const char *owner, const char *version, bool debug) {
+#ifdef SENSORBOX_VERSION
+    (void) version;                                                             // Sensorbox firmware is not yet published per version (requires follow-up)
+    asprintf(&downloadUrl, "%s/%s_sensorboxv2_firmware.%ssigned.bin", FW_DOWNLOAD_PATH, owner, debug ? "debug.": ""); //will be freed in FirmwareUpdate() ; format: http://s3.com/dingo35_sensorboxv2_firmware.debug.signed.bin
+#else
+    asprintf(&downloadUrl, "%s/%s_%s_firmware.%ssigned.bin", FW_DOWNLOAD_PATH, owner, version, debug ? "debug.": ""); //will be freed in FirmwareUpdate() ; format: http://s3.com/dingo35_v3.11.3_firmware.debug.signed.bin
+#endif
+}
+
+
 // put firmware update in separate task so we can feed progress to the html page
 void FirmwareUpdate(void *parameter) {
     //_LOG_A("DINGO: url=%s.\n", downloadUrl);
@@ -1957,18 +1968,15 @@ static void fn_http_server(struct mg_connection *c, int ev, void *ev_data) {
             }
         } else if (mg_http_match_uri(hm, "/autoupdate")) {
             char owner[40];
+            char version[32] = "";
             char buf[8];
             int debug;
             mg_http_get_var(&hm->query, "owner", owner, sizeof(owner));
+            mg_http_get_var(&hm->query, "version", version, sizeof(version));
             mg_http_get_var(&hm->query, "debug", buf, sizeof(buf));
             debug = strtol(buf, NULL, 0);
             if (!memcmp(owner, OWNER_FACT, sizeof(OWNER_FACT)) || (!memcmp(owner, OWNER_COMM, sizeof(OWNER_COMM)))) {
-#ifdef SENSORBOX_VERSION
-                asprintf(&downloadUrl, "%s/%s_sensorboxv2_firmware.%ssigned.bin", FW_DOWNLOAD_PATH, owner, debug ? "debug.": ""); //will be freed in FirmwareUpdate() ; format: http://s3.com/dingo35_sensorboxv2_firmware.debug.signed.bin
-#else
-                asprintf(&downloadUrl, "%s/%s_firmware.%ssigned.bin", FW_DOWNLOAD_PATH, owner, debug ? "debug.": ""); //will be freed in FirmwareUpdate() ; format: http://s3.com/dingo35_firmware.debug.signed.bin
-
-#endif
+                setDownloadUrl(owner, version, debug);
                 RunFirmwareUpdate();
             }                                                                       // after the first call we just report progress
             DynamicJsonDocument doc(64); // https://arduinojson.org/v6/assistant/
