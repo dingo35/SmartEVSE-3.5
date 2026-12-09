@@ -2356,6 +2356,25 @@ void onGotIP(const char *dns_ip) {
     startNetworkServices();
 }
 
+// Prefer the strongest available AP when connecting to a multi-AP network.
+static void configureWiFiAPSelection() {
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+
+    // Apply the same policy to stored station credentials used by WiFi.begin().
+    wifi_config_t config = {};
+    if (esp_wifi_get_config(WIFI_IF_STA, &config) == ESP_OK &&
+        (config.sta.scan_method != WIFI_ALL_CHANNEL_SCAN ||
+         config.sta.sort_method != WIFI_CONNECT_AP_BY_SIGNAL)) {
+        config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+        esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &config);
+        if (err != ESP_OK) {
+            _LOG_A("Failed to configure WiFi AP selection: %d\n", err);
+        }
+    }
+}
+
 void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
     switch (event) {
         case WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_GOT_IP:
@@ -2434,6 +2453,7 @@ void handleWIFImode() {
     if (WIFImode == 1 && !WiFi.isConnected()) {
         _LOG_A("Starting WiFi..\n");
         WiFi.mode(WIFI_STA);
+        configureWiFiAPSelection();
         WiFi.begin();
     }    
 
@@ -2560,6 +2580,9 @@ void WiFiSetup(void) {
 
     mg_mgr_init(&mgr);
 
+    // Prefer the strongest AP when configuring new WiFi credentials.
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
     WiFi.setAutoReconnect(true);                                                // Required for Arduino 3
     //WiFi.persistent(true);
     WiFi.onEvent(onWifiEvent);
@@ -2610,6 +2633,7 @@ static void wifiDriverReload(const char *reason) {
     WiFi.mode(WIFI_OFF);
     delay(100);
     WiFi.mode(WIFI_STA);
+    configureWiFiAPSelection();
     WiFi.begin();
 }
 
