@@ -43,6 +43,186 @@ OneWire32& ds() {                                             //gpio pin, tx, rx
     static OneWire32* ans = new OneWire32(PIN_SW_IN, 0, 1, 0);
     return *ans;
 }
+
+// ################### 1-Wire devices on the EXT connector #####################
+//
+// The EXT connector (hw v3.1 only) carries a 1-Wire bus that may hold several
+// devices. The bus is enumerated with Search ROM (0xF0) once at startup and then
+// every EXT_SCAN_INTERVAL, so devices connected later are picked up. Every device
+// is addressed with Match ROM (0x55 + ROM); Skip ROM is never used, so devices
+// cannot talk over each other. A device is identified by its ROM family code.
+// 
+// Known family codes:
+//   0xC1  RFID reader. After Match ROM:
+//      0x44  Read Card UID  Returns 8 bytes: 7-byte NFC UID + CRC8, or 0x00×8 if none.
+//      0xBC  Buzz Confirm   Play a 3-note rising confirmation tone.
+//      0xBE  Buzz Error     Play a 3-note descending error tone.
+//      0xDD  Read Ident     Returns 8 bytes: "RFID" + version (1.0) + reserved + CRC8.
+//      0xDE  Set NFC Power  1 data byte: bits[1:0]=drive (0-3), bits[3:2]=gain (0-3).
+//
+// Scanning is spread over consecutive calls of ExtBusService() - one probe per
+// call - so nothing blocks the 1Hz task. The EXT bus uses its own RMT channels
+// (2/3) so the reader on the SW input (channels 0/1) stays available; only one
+// of the two is polled for cards.
+//
+// Adding a device type: extend ExtDevice with its state, add its family code to
+// extProbe() and read it with extSelect() from ExtBusService().
+
+#define EXT_FAMILY_NFC      0xC1
+#define EXT_SCAN_INTERVAL   60000                             // ms between bus scans
+#define EXT_PROBE_ATTEMPTS  3                                 // probes per scan (one per service call)
+#define EXT_MAX_DEVICES     8                                 // devices per search
+#define EXT_DEVICE_MISSES   3                                 // scans without answer before a device is dropped
+#define EXT_NO_DEVICE       0xFF
+#define EXT_CMD_READ_UID    0x44
+#define EXT_CMD_BUZZ_OK     0xBC                              // play the confirmation tone
+#define EXT_CMD_BUZZ_ERR    0xBE                              // play the error tone
+
+extern uint8_t PIN_EXT;                                       // 0xFF when the hardware has no EXT connector
+
+unsigned char OneWireReadCardId(void);                        // reader on the SW input (defined below)
+
+struct ExtDevice {
+    uint8_t rom[8];                                           // 64-bit ROM code, little endian
+    uint8_t family;                                           // ROM family code
+    uint8_t miss;                                             // consecutive scans without an answer
+};
+
+static OneWire32* extBus = nullptr;
+static ExtDevice extDevices[EXT_MAX_DEVICES];
+static uint8_t extDeviceCount = 0;
+static uint8_t extReaderIdx = EXT_NO_DEVICE;                  // reader in extDevices[], EXT_NO_DEVICE when absent
+static uint8_t extProbeLeft = 0;                              // probes left in the current scan
+static uint32_t extScanDue = 0;                               // millis() when the next scan starts
+
+// Address one device on the bus with Match ROM, so all other devices stay quiet.
+// Returns false when no device answered the reset pulse.
+static bool extSelect(const uint8_t rom[8]) {
+    if (!extBus->reset()) return false;
+    extBus->write(0x55);                                      // Match ROM
+    for (uint8_t i = 0; i < 8; i++) extBus->write(rom[i]);
+    return true;
+}
+
+static uint8_t extFindDevice(const uint8_t rom[8]) {
+    for (uint8_t i = 0; i < extDeviceCount; i++) {
+        if (memcmp(extDevices[i].rom, rom, 8) == 0) return i;
+    }
+    return EXT_NO_DEVICE;
+}
+
+// Drop the devices that did not answer in this probe after EXT_DEVICE_MISSES
+// consecutive scans. A single missed scan must not drop a working device (the
+// bus may have been busy).
+static void extAgeDevices(const bool seen[], bool last_attempt) {
+    uint8_t i, kept = 0, map[EXT_MAX_DEVICES], reader = EXT_NO_DEVICE;
+
+    for (i = 0; i < extDeviceCount; i++) {
+        map[i] = EXT_NO_DEVICE;
+        if (!seen[i] && last_attempt && ++extDevices[i].miss >= EXT_DEVICE_MISSES) {
+            _LOG_I("EXT: device family 0x%02X did not answer %u scans, dropping\n", extDevices[i].family, extDevices[i].miss);
+            continue;
+        }
+        map[i] = kept;
+        extDevices[kept++] = extDevices[i];
+    }
+    if (extReaderIdx != EXT_NO_DEVICE) reader = map[extReaderIdx];
+    extReaderIdx = reader;
+    extDeviceCount = kept;
+}
+
+// One probe: enumerate the bus and refresh the device table.
+static void extProbe(void) {
+    uint64_t addr[EXT_MAX_DEVICES];
+    bool seen[EXT_MAX_DEVICES] = {false};
+    uint8_t n, i, b, idx;
+
+    if (!extBus) extBus = new OneWire32(PIN_EXT, 2, 3, 0);    // RMT ch 2/3, the SW bus owns 0/1
+
+    n = extBus->search(addr, EXT_MAX_DEVICES);
+    for (i = 0; i < n; i++) {
+        uint8_t rom[8];
+        for (b = 0; b < 8; b++) rom[b] = (uint8_t)(addr[i] >> (8 * b));
+
+        idx = extFindDevice(rom);
+        if (idx == EXT_NO_DEVICE) {
+            if (extDeviceCount >= EXT_MAX_DEVICES) {
+                _LOG_I("EXT: device table full, ignoring family 0x%02X\n", rom[0]);
+                continue;
+            }
+            idx = extDeviceCount++;
+            memcpy(extDevices[idx].rom, rom, 8);
+            extDevices[idx].family = rom[0];
+            _LOG_I("EXT 1-Wire device family 0x%02X\n", rom[0]);
+        }
+        extDevices[idx].miss = 0;
+        seen[idx] = true;
+
+        // The reader is identified by its ROM family code.
+        if (extDevices[idx].family == EXT_FAMILY_NFC) {
+            if (extReaderIdx != idx) { _LOG_I("EXT NFC reader at device %u\n", idx); }
+            extReaderIdx = idx;
+        }
+    }
+
+    extAgeDevices(seen, extProbeLeft == 0);                   // last attempt of this scan
+}
+
+// Called once a second. Starts a scan when one is due and performs at most one
+// probe per call, so the task is never blocked.
+void ExtBusService(void) {
+    if (PIN_EXT == 0xFF) return;
+
+    if ((int32_t)(millis() - extScanDue) >= 0) {              // scan due (extScanDue == 0 at boot)
+        extProbeLeft = EXT_PROBE_ATTEMPTS;
+        extScanDue = millis() + EXT_SCAN_INTERVAL;
+    }
+    if (!extProbeLeft) return;
+
+    extProbeLeft--;
+    extProbe();
+}
+
+// Card UID from the reader on the EXT connector: Match ROM plus Read Card UID.
+// Without a card the reader answers 8x 0x00.
+static unsigned char ExtReadCardId(void) {
+    uint8_t card[8], i, any = 0;
+
+    if (extReaderIdx == EXT_NO_DEVICE) return 0;
+    if (!extSelect(extDevices[extReaderIdx].rom)) return 0;
+    extBus->write(EXT_CMD_READ_UID);
+    for (i = 0; i < 8; i++) {
+        if (!extBus->read(card[i])) card[i] = 0;
+    }
+
+    for (i = 0; i < 7; i++) any |= card[i];
+    if (!any || crc8(card, 8)) {                              // no card in the field, or CRC error
+        RFID[0] = 0;
+        return 0;
+    }
+    memcpy(RFID, card, 8);                                    // 7-byte UID + CRC8, same layout as the 7-byte SW reader
+    for (i = 0; i < 7; i++) _LOG_A_NO_FUNC("%02x", RFID[i]);
+    _LOG_A_NO_FUNC("\r\n");
+    return 1;
+}
+
+// Send a buzzer command to the reader on the EXT connector. Readers with their
+// own buzzer play it there, so the EVSE stays silent. Returns true when a reader
+// on the EXT bus took the command.
+bool ExtBuzzer(bool confirm) {
+    if (extReaderIdx == EXT_NO_DEVICE) return false;
+    if (!extSelect(extDevices[extReaderIdx].rom)) return false;
+    extBus->write(confirm ? EXT_CMD_BUZZ_OK : EXT_CMD_BUZZ_ERR);
+    return true;
+}
+
+// Read a card from whichever reader is connected: EXT when a reader was found
+// there, otherwise the reader on the SW input.
+unsigned char ReadCardId(void) {
+    if (extReaderIdx != EXT_NO_DEVICE) return ExtReadCardId();
+    return OneWireReadCardId();
+}
+
 // ############################# OneWire functions #############################
 
 #if FAKE_RFID

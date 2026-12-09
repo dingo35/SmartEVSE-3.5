@@ -209,7 +209,8 @@ EXT void setup();
 EXT void setState(uint8_t NewState);
 EXT void setErrorFlags(uint8_t flags);
 EXT int8_t TemperatureSensor();
-uint8_t OneWireReadCardId();
+uint8_t ReadCardId();
+void ExtBusService();                                                     // scan the EXT 1-Wire bus
 EXT uint8_t ProximityPin();
 EXT void PowerPanicCtrl(uint8_t enable);
 EXT uint8_t ReadESPdata(char *buf);
@@ -1335,9 +1336,12 @@ void Timer1S_singlerun(void) {
     }
 #endif
 
+    // Keep the 1-Wire device table of the EXT connector up to date (scans every 60s)
+    ExtBusService();
+
     // Check if there is a RFID card in front of the reader
     if (RFIDReader) {
-        if (OneWireReadCardId() ) {
+        if (ReadCardId() ) {
             CheckRFID();
         } else {
             RFIDstatus = 0;

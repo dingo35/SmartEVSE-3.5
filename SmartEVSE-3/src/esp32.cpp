@@ -81,7 +81,7 @@ ShadowPreferences shadowPrefs;
 #define PREFS_PUT_STRING_IF_CHANGED(key, var) shadowPrefs.markString(key, &(var))
 
 uint16_t LCDPin = 0;                                                        // PINcode to operate LCD keys from web-interface
-uint8_t PIN_SW_IN, PIN_ACTA, PIN_ACTB, PIN_RCM_FAULT, PIN_RS485_RX; //these pins have to be assigned dynamically because of hw version v3.1
+uint8_t PIN_SW_IN, PIN_ACTA, PIN_ACTB, PIN_RCM_FAULT, PIN_RS485_RX, PIN_EXT; //these pins have to be assigned dynamically because of hw version v3.1
 
 extern esp_adc_cal_characteristics_t * adc_chars_CP;
 extern void setStatePowerUnavailable(void);
@@ -201,6 +201,7 @@ extern uint16_t firmwareUpdateTimer;
                                                                                 // FW_UPDATE_DELAY <= timer <= 0xffff means we are in countdown for checking
                                                                                 //                                              whether an update is necessary
 extern OneWire32& ds();
+extern bool ExtBuzzer(bool confirm);
 extern CapacityNode* first_interval;
 
 uint8_t OcppMode = OCPP_MODE; //OCPP Client mode. 0:Disable / 1:Enable
@@ -2989,6 +2990,7 @@ void ocppLoop() {
 
 
 void BuzzConfirmation (void) {
+    if (ExtBuzzer(true)) return;                            // reader on the EXT bus has its own buzzer
     if (!BuzzerPresent) return;
     ledcWriteTone(6, 2637); // E7
     ledcWrite(6, 128);      // Buzzer: 50% duty cycle
@@ -3002,6 +3004,7 @@ void BuzzConfirmation (void) {
 
 
 void BuzzError (void) {
+    if (ExtBuzzer(false)) return;                           // reader on the EXT bus has its own buzzer
     if (!BuzzerPresent) return;
     ledcWriteTone(6, 3136); // G7
     ledcWrite(6, 128);      // Buzzer: 50% duty cycle
@@ -3024,7 +3027,7 @@ void setup() {
         PIN_ACTB = PIN_ACTB_V31;
         PIN_RCM_FAULT = PIN_RCM_FAULT_V31;
         PIN_RS485_RX = PIN_RS485_RX_V31;
-        pinMode(PIN_EXT_V31, INPUT);
+        PIN_EXT = PIN_EXT_V31;                      // configured by OneWire32 (RMT)
         pinMode(PIN_BUZZER_V31, OUTPUT);
         digitalWrite(PIN_BUZZER_V31, LOW);
         ledcSetup(6, 4186, 8);                      // channel 6, 4kHz, 8bit
@@ -3037,6 +3040,7 @@ void setup() {
         PIN_ACTB = PIN_ACTB_V30;
         PIN_RCM_FAULT = PIN_RCM_FAULT_V30;
         PIN_RS485_RX = PIN_RS485_RX_V30;
+        PIN_EXT = 0xFF;                         // no EXT connector on v3.0
     }
     ds(); // initialize OneWire32 object on use, to avoid static initialization order fiasco
 
