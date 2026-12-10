@@ -113,6 +113,8 @@ int16_t Isum = 0;                                                           // S
 
 // Load Balance variables
 int16_t IsetBalanced = 0;                                                   // Max calculated current (Amps *10) available for all EVSE's
+static uint32_t SmartChargingStart = 0;
+static constexpr uint32_t SMART_STARTUP_DELAY_MS = 20000;
 uint16_t Balanced[NR_EVSES] = {0, 0, 0, 0, 0, 0, 0, 0};                     // Amps value per EVSE
 uint16_t BalancedMax[NR_EVSES] = {0, 0, 0, 0, 0, 0, 0, 0};                  // Max Amps value per EVSE
 uint8_t BalancedState[NR_EVSES] = {0, 0, 0, 0, 0, 0, 0, 0};                 // State of all EVSE's 0=not active (state A), 1=charge request (State B), 2= Charging (State C)
@@ -683,6 +685,9 @@ void setState(uint8_t NewState) { //c
             timerAlarmWrite(timerA, PWM_95, false);                             // Enable Timer alarm, set to diode test (95%)
             break;
         case STATE_C:                                                           // State C2
+            if (State != STATE_C) {
+                SmartChargingStart = millis();
+            }
             ActivationMode = 255;                                               // Disable ActivationMode
             LCDTimer = 0;
             // Here at State C we actually switch the contactors,
@@ -967,12 +972,24 @@ void CalcBalancedCurrent(char mod) {
             }
         }
 
-        if (!mod) {                                                             // no new EVSE's charging
+        if (Mode == MODE_SMART && LoadBl == 0 && ActiveEVSE == 0) {
+            // Prevent current accumulation while waiting for charging.
+            IsetBalanced = (State == STATE_B) ? MinCurrent * 10 : 0;
+        } else if (!mod) {                                                        // no new EVSE's charging
                                                                                 // For Smart mode, no new EVSE asking for current
             if (phasesLastUpdateFlag) {                                         // only increase or decrease current if measurements are updated
                 _LOG_V("phaseLastUpdate=%u.\n", phasesLastUpdate);
                 if (Idifference > 0) {
-                    if (Mode == MODE_SMART) IsetBalanced += (Idifference / 4);  // increase with 1/4th of difference (slowly increase current)
+                    if (Mode == MODE_SMART) {
+                        const bool startupSettling =
+                            LoadBl == 0 &&
+                            State == STATE_C &&
+                            (millis() - SmartChargingStart < SMART_STARTUP_DELAY_MS);
+
+                        if (!startupSettling) {
+                            IsetBalanced += (Idifference / 4);
+                        }
+                    }
                 }                                                               // in Solar mode we compute increase of current later on!
                 else
                     IsetBalanced += Idifference;                                // last PWM setting + difference (immediately decrease current) (Smart and Solar mode)
@@ -2468,6 +2485,10 @@ void Timer10ms_singlerun(void) {
 
                         Balanced[0] = MinCurrent * 10;                      // Set Balanced[0] to MinCurrent (baseload calc might be off briefly)
                         CalcBalancedCurrent(1);                             // Calculate charge current for all connected EVSE's
+                        // Apply initial SMART current before closing contactors.
+                        if (Mode == MODE_SMART && LoadBl == 0 && !CPDutyOverride) {
+                            SetCurrent(Balanced[0]);
+                        }
                         DiodeCheck = 0;                                     // (local variable)
                         setState(STATE_C);                                  // switch to STATE_C
                         if (!LCDNav) _GLCD;                                // Don't update the LCD if we are navigating the menu
