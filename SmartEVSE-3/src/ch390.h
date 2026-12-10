@@ -106,6 +106,7 @@
 #define NSR_TX2END      (1 << 3)
 #define NSR_TX1END      (1 << 2)
 #define NSR_LINKST      (1 << 6)    // Link status (1=up)
+#define NSR_RXRDY       (1 << 0)    // RX packet ready in SRAM
 
 #define TCR_TXREQ       (1 << 0)    // TX request
 #define TCR2_RLCP       (1 << 6)    // Retry late collision
@@ -203,6 +204,10 @@ esp_err_t ch390_eth_init(void);
 
 // Get the Ethernet IP address string (empty if no IP).
 const char* ch390_get_ip(void);
+
+// Link supervisor: call once per second from the main loop. 
+// Resets the CH390 if the link stays down.
+void ch390_link_supervise(void);
 
 // Runtime flags
 extern bool EthPresent;     // true if CH390D chip was detected at boot

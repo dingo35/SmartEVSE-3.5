@@ -433,6 +433,7 @@ void Meter::UpdateCapacity() {
                     //TODO for now we wait until the next measurement comes in
                 }
                 _LOG_V("Capacity new period has started, average Power was %i, Peak_Period_Power_Month is %i.\n", AveragePower, Peak_Period_Power_Month);
+                LastMonth = CurrentMonth;
             } else {
                 //we are in the middle of a period
                 //calculate time remaining
@@ -440,7 +441,7 @@ void Meter::UpdateCapacity() {
                 int32_t Energy_Used_This_Period = Import_active_energy - CurrentPeriodStartEnergy; //Wh
                 int32_t Energy_Capacity_This_Period = Peak_Period_Power_Month * CapacityPeriodSeconds / 3600; //we use this months ceiling
                 int32_t Energy_Available_This_Period = Energy_Capacity_This_Period - Energy_Used_This_Period;
-                int16_t Average_Power_Available_This_Period = (Energy_Available_This_Period * 3600 / TimeRemaining) - CapacitySafety;
+                int32_t Average_Power_Available_This_Period = (Energy_Available_This_Period * 3600 / TimeRemaining) - CapacitySafety;
                 MaxSumMains = Average_Power_Available_This_Period / AssumedVoltage;
                 if (Average_Power_Available_This_Period <= 0 || MaxSumMains == 0)
                     MaxSumMains = 1; //set it to 1A available will stop charging; 0 means MaxSumMains disabled so can't use that
@@ -536,18 +537,20 @@ void Meter::setTimeout(uint8_t NewTimeout) {
 // Calls appropriate measurement from response
 void Meter::ResponseToMeasurement(ModBus MB) {
     if (MB.Type == MODBUS_RESPONSE) {
+        // Identify the meter by instance, not by Address: a virtual meter (EM_API /
+        // EM_HOMEWIZARD) may share its unused Address with a real Modbus meter.
         if (MB.Register == EMConfig[Type].IRegister) {
-            if (Address == MainsMeter.Address) {
+            if (this == &MainsMeter) {
                 if (receiveCurrentMeasurement(MB)) {
                     setTimeout(COMM_TIMEOUT);
                 }
                 CalcIsum();
-            } else if (Address == CircuitMeter.Address) {
+            } else if (this == &CircuitMeter) {
                 if (receiveCurrentMeasurement(MB)) {
                     setTimeout(COMM_CIRCTIMEOUT);
                 }
                 CalcImeasured();
-            } else if (Address == EVMeter.Address) {
+            } else {
                 if (receiveCurrentMeasurement(MB)) {
                     setTimeout(COMM_EVTIMEOUT);
                 }
@@ -562,14 +565,14 @@ void Meter::ResponseToMeasurement(ModBus MB) {
                 Export_active_energy = receiveEnergyMeasurement(MB.Data);
             else {
                 Import_active_energy = receiveEnergyMeasurement(MB.Data);
-                if (Address == MainsMeter.Address) UpdateCapacity();
+                if (this == &MainsMeter) UpdateCapacity();
             }
             UpdateEnergies();
         } else if (MB.Register == EMConfig[Type].ERegister_Exp) {
             //export active energy
             if (Type == EM_EASTRON3P_INV) {
                 Import_active_energy = receiveEnergyMeasurement(MB.Data);
-                if (Address == MainsMeter.Address) UpdateCapacity();
+                if (this == &MainsMeter) UpdateCapacity();
             } else
                 Export_active_energy = receiveEnergyMeasurement(MB.Data);
             UpdateEnergies();

@@ -41,6 +41,10 @@ bool LocalTimeSet = false;
 
 //mongoose stuff
 #include "esp_log.h"
+#include "netdiag.h"
+#include "netwatchdog.h"
+#include <esp_heap_caps.h>
+#include <esp_wifi.h>
 struct mg_mgr mgr;  // Mongoose event manager. Holds all connections
 // end of mongoose stuff
 
@@ -1470,7 +1474,7 @@ void discoverNetworkMeters() {
  *     - A int flag indicating: 0: failure, 1: single phase current, 3: 3 phase current
  *     - An array of 6 values representing the active current in deci-amps for L1, L2, L3, total, import, and export
  */
-std::pair<int8_t, std::array<std::int32_t, 6> > getDataFromHomeWizard(const char *hostname) {
+std::pair<int8_t, std::array<std::int32_t, 6> > getDataFromHomeWizard(const char *hostname, int32_t* netCurrent) {
     _LOG_A("Invocation\n");
     if (hostname == nullptr || hostname[0] == '\0') {
         _LOG_A("No hostname provided.\n");
@@ -1538,6 +1542,8 @@ std::pair<int8_t, std::array<std::int32_t, 6> > getDataFromHomeWizard(const char
         if (doc.containsKey(key))
             phases++;
     }
+    // An aggregate current alongside L1/L2/L3 is not a fourth phase.
+    if (phases > 3) phases = 3;
 
     if (!phases) {
         // Early return on missing data.
@@ -1569,6 +1575,16 @@ std::pair<int8_t, std::array<std::int32_t, 6> > getDataFromHomeWizard(const char
     evdata[3] = doc[totalsKeys[0]].as<float>() * 1000; // total import in Wh
     evdata[4] = doc[totalsKeys[1]].as<float>() * 1000; // total export in Wh
     evdata[5] = doc[powerKeys[3]].as<float>() * 1; // total power in Watts
+
+    if (netCurrent) {
+        *netCurrent = INT32_MIN;
+        // L+G E360 on 3x230V reports zero phase powers (Fluvius P1 specification).
+        // Keep RMS phase currents for MaxMains, but use signed total power for
+        // Solar/capacity regulation, on the capacity budget's existing 230V basis.
+        if (phases >= 3 && doc.containsKey(powerKeys[3]) &&
+            doc[powerKeys[0]].as<int>() == 0 && doc[powerKeys[1]].as<int>() == 0 && doc[powerKeys[2]].as<int>() == 0)
+            *netCurrent = evdata[5] * 10 / 230;
+    }
 
 return {phases, evdata};
 }
@@ -1850,11 +1866,11 @@ R"EOF(
 
 
 // Maximum concurrent HTTP connections to prevent socket exhaustion.
-// The ESP32 lwIP stack only has CONFIG_LWIP_MAX_SOCKETS (16) sockets total,
+// The ESP32 lwIP stack has CONFIG_LWIP_MAX_SOCKETS (now 32) sockets total,
 // shared by EVERYTHING (both HTTP listeners, both MQTT clients, mDNS, SNTP,
 // and the RemoteDebug telnet listener/client).
-#define MAX_HTTP_CONNECTIONS 4
-#define WS_CONNECTION_RESERVE 1
+#define MAX_HTTP_CONNECTIONS 6
+#define WS_CONNECTION_RESERVE 2
 
 // Count only accepted inbound server connections.
 // (This does not count listeners, outbound client connections,
@@ -1868,12 +1884,36 @@ static int countConnections(struct mg_mgr *mgr) {
   return n;
 }
 
+// Mongoose keeps accepted connections open indefinitely, so leaked or
+// half-open ones permanently consume the HTTP budget (only a reboot helped).
+// Stamp each accepted connection in c->data (mongoose uses only its tail) and
+// close it after a period without traffic.
+#define HTTP_IDLE_TIMEOUT_MS 15000
+static void httpConnTouch(struct mg_connection *c) {
+  unsigned long now = millis();
+  memcpy(c->data, &now, sizeof(now));
+}
+static void reapIdleHttpConns(void) {
+  unsigned long now = millis();
+  for (struct mg_connection *c = mgr.conns; c != NULL; c = c->next) {
+    unsigned long last;
+    if (!c->is_accepted || c->is_client || c->is_listening || c->is_websocket || c->is_closing) continue;
+    if (c->pfn_data != NULL) continue;   // static-file transfer in progress
+    memcpy(&last, c->data, sizeof(last));
+    if (now - last > HTTP_IDLE_TIMEOUT_MS) {
+      _LOG_I("Closing idle HTTP connection %lu\n", c->id);
+      c->is_closing = 1;
+    }
+  }
+}
+
 // Connection event handler function
 // indenting lower level two spaces to stay compatible with old StartWebServer
 // We use the same event handler function for HTTP and HTTPS connections
 // fn_data is NULL for plain HTTP, and non-NULL for HTTPS
 static void fn_http_server(struct mg_connection *c, int ev, void *ev_data) {
   if (ev == MG_EV_ACCEPT) {
+    httpConnTouch(c);
     // Limit concurrent connections to prevent socket exhaustion
     int nconns = countConnections(c->mgr);
     if (nconns > (MAX_HTTP_CONNECTIONS + WS_CONNECTION_RESERVE)) {
@@ -1886,6 +1926,15 @@ static void fn_http_server(struct mg_connection *c, int ev, void *ev_data) {
     struct mg_tls_opts opts = { .ca = empty, .cert = mg_unpacked("/data/cert.pem"), .key = mg_unpacked("/data/key.pem"), .name = empty, .skip_verification = 0};
     mg_tls_init(c, &opts);
     }
+    // Reset-on-close: under connection bursts, politely-closed sockets linger
+    // in FIN-WAIT/TIME-WAIT holding PCB + buffers. SO_LINGER {1,0} makes
+    // close() send RST instead, releasing everything immediately.
+    {
+      struct linger lin = { 1, 0 };
+      setsockopt((int) (size_t) c->fd, SOL_SOCKET, SO_LINGER, (const char *) &lin, sizeof(lin));
+    }
+  } else if (ev == MG_EV_READ) {
+    httpConnTouch(c);
   } else if (ev == MG_EV_CLOSE) {
     if (c == HttpListener80) {
         _LOG_A("Free HTTP port 80");
@@ -2530,14 +2579,36 @@ void onGotIP(const char *dns_ip) {
     }
 
     // Start mDNS
+    MDNS.end();  // release any previous responder instance (reconnect path)
     if (!MDNS.begin(APhostname.c_str())) {
         _LOG_A("Error setting up MDNS responder!\n");
     } else {
         _LOG_A("mDNS responder started. http://%s.local\n", APhostname.c_str());
-        MDNS.addService("http", "tcp", 80);
+        if (!MDNS.addService("http", "tcp", 80)) {
+            _LOG_A("Failed adding mDNS service http.tcp.\n");
+        }
     }
 
     startNetworkServices();
+}
+
+// Prefer the strongest available AP when connecting to a multi-AP network.
+static void configureWiFiAPSelection() {
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+
+    // Apply the same policy to stored station credentials used by WiFi.begin().
+    wifi_config_t config = {};
+    if (esp_wifi_get_config(WIFI_IF_STA, &config) == ESP_OK &&
+        (config.sta.scan_method != WIFI_ALL_CHANNEL_SCAN ||
+         config.sta.sort_method != WIFI_CONNECT_AP_BY_SIGNAL)) {
+        config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        config.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+        esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &config);
+        if (err != ESP_OK) {
+            _LOG_A("Failed to configure WiFi AP selection: %d\n", err);
+        }
+    }
 }
 
 void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
@@ -2618,6 +2689,7 @@ void handleWIFImode() {
     if (WIFImode == 1 && !WiFi.isConnected()) {
         _LOG_A("Starting WiFi..\n");
         WiFi.mode(WIFI_STA);
+        configureWiFiAPSelection();
         WiFi.begin();
     }    
 
@@ -2744,6 +2816,9 @@ void WiFiSetup(void) {
 
     mg_mgr_init(&mgr);
 
+    // Prefer the strongest AP when configuring new WiFi credentials.
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
     WiFi.setAutoReconnect(true);                                                // Required for Arduino 3
     //WiFi.persistent(true);
     WiFi.onEvent(onWifiEvent);
@@ -2787,6 +2862,21 @@ void WiFiSetup(void) {
 
 }
 
+// Full WiFi driver reload. A single recovery for every dead-path guard
+// Tears down the radio, netif, DNS resolver cache and lwIP state;
+// all services ride the same stack, so one reload heals every connection.
+static void wifiDriverReload(const char *reason) {
+    _LOG_A("wifi driver reload: %s\n", reason);
+    WiFi.disconnect(true);
+    esp_wifi_stop();
+    esp_wifi_deinit();
+    delay(100);
+    WiFi.mode(WIFI_OFF);
+    delay(100);
+    WiFi.mode(WIFI_STA);
+    configureWiFiAPSelection();
+    WiFi.begin();
+}
 
 // called by loop() in the main program
 void network_loop() {
@@ -2818,7 +2908,21 @@ void network_loop() {
         if (!LocalTimeSet && (WIFImode == 1 || EthHasIP)) {
             _LOG_A("Time not synced with NTP yet.\n");
         }
-        _LOG_D("free heap: %u largest free block: %u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+        _LOG_A("internal ram free: %u largest free block: %u\n", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+#ifdef NETDIAG
+        { static char _ndline[160]; netdiag_health_line(_ndline, sizeof(_ndline));
+          uint32_t stok, stfail, strec; netwatchdog_selftest_counters(&stok, &stfail, &strec);
+          _LOG_A("wd: probes ok=%u fail=%u recoveries=%u | ticks=%lu | wst=%d\n",
+                 stok, stfail, strec, netwatchdog_ticks(), (int) WiFi.status()); }
+        { static uint8_t _ndctr = 0; if (++_ndctr >= 15) { _ndctr = 0; netdiag_dump(); } }
+#endif
+ 
+        int nw = netwatchdog_tick();
+        if (nw) {
+            wifiDriverReload(nw == 2 ? "netwatchdog: link probes dead" : "netwatchdog: dns dead");
+        }
+        reapIdleHttpConns();
+        ch390_link_supervise();     // reset the CH390 while the link stays down
     }
 
     mg_mgr_poll(&mgr, 100);                                                     // TODO increase this parameter to up to 1000 to make loop() less greedy

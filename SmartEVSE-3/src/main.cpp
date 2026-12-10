@@ -209,7 +209,8 @@ EXT void setup();
 EXT void setState(uint8_t NewState);
 EXT void setErrorFlags(uint8_t flags);
 EXT int8_t TemperatureSensor();
-uint8_t OneWireReadCardId();
+uint8_t ReadCardId();
+void ExtBusService();                                                     // scan the EXT 1-Wire bus
 EXT uint8_t ProximityPin();
 EXT void PowerPanicCtrl(uint8_t enable);
 EXT uint8_t ReadESPdata(char *buf);
@@ -955,7 +956,8 @@ void CalcBalancedCurrent(char mod) {
         int ExcessMaxSumMains = ((MaxSumMains * 10) - Isum);
         if (MaxSumMains) {
             // Use ExcessMaxSumMains as additional per-phase constraint (prevents current fluctuations when CAPACITY is used)
-            Idifference = min(Idifference, ExcessMaxSumMains / 3);
+            // divide by the phases that are switched: 1 for a standalone EVSE charging on one phase (3x faster), else 3 (as before)
+            Idifference = min(Idifference, ExcessMaxSumMains / ((LoadBl == 0 && Nr_Of_Phases_Charging == 1) ? 1 : 3));
             if (ExcessMaxSumMains < 0) {                                       // No ExcessMaxSumMains, we stop charging if MaxSumMains (Capacity) is set
                 LimitedByMaxSumMains = true;
                 _LOG_V("Current is limited by MaxSumMains: MaxSumMains=%uA, Isum=%d.%dA, Nr_Of_Phases_Charging=%u.\n", MaxSumMains, Isum/10, abs(Isum%10), Nr_Of_Phases_Charging);
@@ -1014,7 +1016,7 @@ void CalcBalancedCurrent(char mod) {
 
                 IsetBalanced = min((MaxMains * 10) - Baseload, (MaxCircuit * 10 ) - Baseload_Circuit ); //assume the current should be available on all 3 phases
                 if (MaxSumMains)
-                    IsetBalanced = min((int) IsetBalanced, ((MaxSumMains * 10) - Isum)/3); //assume the current should be available on all 3 phases
+                    IsetBalanced = min((int) IsetBalanced, ((MaxSumMains * 10) - Isum) / ((LoadBl == 0 && Nr_Of_Phases_Charging == 1) ? 1 : 3)); //per phase that is switched (3 when load balancing)
                 _LOG_V("Checkpoint 3 Smart Isetbalanced=%d.%d A, IsumImport=%d.%d, Isum=%d.%d, ImportCurrent=%u.\n", IsetBalanced/10, abs(IsetBalanced%10), IsumImport/10, abs(IsumImport%10), Isum/10, abs(Isum%10), ImportCurrent);
             }
         } //end MODE_SMART
@@ -1334,9 +1336,12 @@ void Timer1S_singlerun(void) {
     }
 #endif
 
+    // Keep the 1-Wire device table of the EXT connector up to date (scans every 60s)
+    ExtBusService();
+
     // Check if there is a RFID card in front of the reader
     if (RFIDReader) {
-        if (OneWireReadCardId() ) {
+        if (ReadCardId() ) {
             CheckRFID();
         } else {
             RFIDstatus = 0;
@@ -2104,7 +2109,7 @@ void ModbusRequestLoop() {
                     }
                 }
                 // Request active energy if Circuitmeter is configured
-                if (CircuitMeter.Type && CircuitMeter.Type != EM_API) {     // EM_API is not a modbus device
+                if (CircuitMeter.Type && CircuitMeter.Type != EM_API && CircuitMeter.Type != EM_HOMEWIZARD) { // EM_API and EM_HOMEWIZARD are not modbus devices
                     if (energytimer == 15) {
                         _LOG_D("ModbusRequest %u: Request CircuitMeter Import Active Energy Measurement\n", ModbusRequest);
                         requestEnergyMeasurement(CircuitMeter.Type, CircuitMeter.Address, 0);
@@ -2890,6 +2895,8 @@ void CalcIsum(void) {
         }
         Isum = Isum + MainsMeter.Irms[x];
     }
+    if (MainsMeter.Type == EM_HOMEWIZARD && MainsMeter.NetCurrent != INT32_MIN)
+        Isum = MainsMeter.NetCurrent - (EnableC2 == ALWAYS_OFF ? BatteryCurrent : 3 * batteryPerPhase);
     MainsMeter.CalcImeasured();
 }
 

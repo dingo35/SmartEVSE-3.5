@@ -30,4 +30,8 @@ void ReadRFIDlist(void);
 void DeleteAllRFID(void);
 void CheckRFID(void);
 void LoadandStoreRFID(unsigned int *RFIDparam);
+
+void ExtBusService(void);                                       // scan the EXT 1-Wire bus (every 60s)
+unsigned char ReadCardId(void);                                 // read a card from the connected reader (EXT or SW)
+bool ExtBuzzer(bool confirm);                                   // play the tone on the EXT reader's own buzzer
 #endif // #ifndef __ONEWIRE_H

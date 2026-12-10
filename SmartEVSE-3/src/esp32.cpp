@@ -81,7 +81,7 @@ ShadowPreferences shadowPrefs;
 #define PREFS_PUT_STRING_IF_CHANGED(key, var) shadowPrefs.markString(key, &(var))
 
 uint16_t LCDPin = 0;                                                        // PINcode to operate LCD keys from web-interface
-uint8_t PIN_SW_IN, PIN_ACTA, PIN_ACTB, PIN_RCM_FAULT, PIN_RS485_RX; //these pins have to be assigned dynamically because of hw version v3.1
+uint8_t PIN_SW_IN, PIN_ACTA, PIN_ACTB, PIN_RCM_FAULT, PIN_RS485_RX, PIN_EXT; //these pins have to be assigned dynamically because of hw version v3.1
 
 extern esp_adc_cal_characteristics_t * adc_chars_CP;
 extern void setStatePowerUnavailable(void);
@@ -201,6 +201,7 @@ extern uint16_t firmwareUpdateTimer;
                                                                                 // FW_UPDATE_DELAY <= timer <= 0xffff means we are in countdown for checking
                                                                                 //                                              whether an update is necessary
 extern OneWire32& ds();
+extern bool ExtBuzzer(bool confirm);
 extern CapacityNode* first_interval;
 
 uint8_t OcppMode = OCPP_MODE; //OCPP Client mode. 0:Disable / 1:Enable
@@ -805,7 +806,7 @@ void SetupMQTTClient() {
         MQTTclient.announce("EV Remaining SoC", "sensor", SOC_PCT);
     }
     MQTTclient.announce("EV Time Until Full", "sensor",
-        ", \"device_class\":\"duration\", \"unit_of_measurement\":\"m\", \"value_template\":\"{{ none if (value | int == -1) else (value | int / 60) | round }}\"");
+        ", \"device_class\":\"duration\", \"unit_of_measurement\":\"min\", \"value_template\":\"{{ none if (value | int == -1) else (value | int / 60) | round }}\"");
     {
         const char *EN_OR_NONE = ", \"device_class\":\"energy\", \"unit_of_measurement\":\"Wh\", \"value_template\":\"{{ none if (value | int == -1) else (value | int) }}\"";
         MQTTclient.announce("EV Energy Capacity", "sensor", EN_OR_NONE);
@@ -2521,7 +2522,7 @@ void ocppInit() {
     //load OCPP library modules: Mongoose WS adapter and Core OCPP library
 
     auto filesystem = MicroOcpp::makeDefaultFilesystemAdapter(
-            MicroOcpp::FilesystemOpt::Use_Mount_FormatOnFail // Enable FS access, mount LittleFS here, format data partition if necessary
+            MicroOcpp::FilesystemOpt::Use // Use the already mounted LittleFS, don't mount or format
             );
 
     OcppWsClient = new MicroOcpp::MOcppMongooseClient(
@@ -2991,6 +2992,7 @@ void ocppLoop() {
 
 
 void BuzzConfirmation (void) {
+    if (ExtBuzzer(true)) return;                            // reader on the EXT bus has its own buzzer
     if (!BuzzerPresent) return;
     ledcWriteTone(6, 2637); // E7
     ledcWrite(6, 128);      // Buzzer: 50% duty cycle
@@ -3004,6 +3006,7 @@ void BuzzConfirmation (void) {
 
 
 void BuzzError (void) {
+    if (ExtBuzzer(false)) return;                           // reader on the EXT bus has its own buzzer
     if (!BuzzerPresent) return;
     ledcWriteTone(6, 3136); // G7
     ledcWrite(6, 128);      // Buzzer: 50% duty cycle
@@ -3026,7 +3029,7 @@ void setup() {
         PIN_ACTB = PIN_ACTB_V31;
         PIN_RCM_FAULT = PIN_RCM_FAULT_V31;
         PIN_RS485_RX = PIN_RS485_RX_V31;
-        pinMode(PIN_EXT_V31, INPUT);
+        PIN_EXT = PIN_EXT_V31;                      // configured by OneWire32 (RMT)
         pinMode(PIN_BUZZER_V31, OUTPUT);
         digitalWrite(PIN_BUZZER_V31, LOW);
         ledcSetup(6, 4186, 8);                      // channel 6, 4kHz, 8bit
@@ -3039,6 +3042,7 @@ void setup() {
         PIN_ACTB = PIN_ACTB_V30;
         PIN_RCM_FAULT = PIN_RCM_FAULT_V30;
         PIN_RS485_RX = PIN_RS485_RX_V30;
+        PIN_EXT = 0xFF;                         // no EXT connector on v3.0
     }
     ds(); // initialize OneWire32 object on use, to avoid static initialization order fiasco
 
@@ -3323,7 +3327,7 @@ static void homewizard_task(void *parameter) {
 
     if (MainsMeter.Type == EM_HOMEWIZARD && LoadBl < 2) {
         _LOG_A("Start HomeWizard MainsMeter reading.");
-        const auto evdata = getDataFromHomeWizard(MainsMeter.DeviceHostName);
+        const auto evdata = getDataFromHomeWizard(MainsMeter.DeviceHostName, &MainsMeter.NetCurrent);
         for (int i = 0; i < evdata.first; i++)
             MainsMeter.Irms[i] = evdata.second[i];
         if (evdata.first) {
@@ -3333,6 +3337,7 @@ static void homewizard_task(void *parameter) {
             MainsMeter.Export_active_energy = evdata.second[4];
             MainsMeter.PowerMeasured = evdata.second[5];
             MainsMeter.UpdateEnergies();
+            MainsMeter.UpdateCapacity();
             _LOG_A("Updated MainsMeter with Irms: %d, %d, %d, ActiveEnergyImport: %u, ActiveEnergyExport: %u, PowerMeasured: %u.\n", evdata.second[0], evdata.second[1], evdata.second[2], evdata.second[3], evdata.second[4], evdata.second[5]);
         }
     }
