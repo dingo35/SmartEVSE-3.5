@@ -4,7 +4,7 @@
 * Now you are ready to test/operate your SmartEVSE in its simplest mode, called Normal Mode.
 * If your EV charges at MAX current, everything works as expected, and you don't have a MAINSMET, you are done!
 * If you have a MAINSMET, configure it now; browse through the settings again, since now other options have opened up
-* If you are feeding your SmartEVSE with MAINS or EV data through the REST API or the MQTT API, make sure you have set up these feeds; as soon as you select "API" for the Meters, the data is expected within 11 seconds! You can use the test scripts in the test directory to feed your MQTT server with test data.
+* If you feed meter data through an API, set up the feed before selecting "API" as the meter type. The mains and EV meters accept REST or MQTT. Use MQTT for the circuit meter. Send fresh readings regularly (preferably every 1–5 seconds). See [Feeding external meter readings](#feeding-external-meter-readings) for timeouts and test scripts.
 * If you configured MULTIple SmartEVSE's, follow the instructions below
 * Put your SmartEVSE in Solar Mode, and some specific settings for Solar Mode will open up
 * Now your SmartEVSE is ready for use!
@@ -66,8 +66,8 @@ If MAINS MET is **HomeWizrd**, this settings appears:
 ## CIRCT MET
 Set Type of kWh Meter (measures power and charged energy) of the circuit this SmartEVSE is on; only configure this when you are in "subpanel configuration", see [Installation](installation.md).
 
-- **Disabled**: No EV meter connected.
-- **API**: EV meter data is fed through the REST API or MQTT API.
+- **Disabled**: No circuit meter connected.
+- **API**: Circuit meter currents are fed through [MQTT](#circuit-meter).
 - **Phoenix C** / **Finder** / **...** / **Custom**: A Modbus kWh meter is used.
 
 **Note**:
@@ -114,7 +114,7 @@ Only appears when a [MAINS MET](#mains-met) is configured. Set the min charge cu
 Set the MAX charge current for the EV: (10-80A) per phase. If [CONFIG](#config) is set to **Fixed**, configure MAX to be lower than or equal to the maximum current that your fixed cable can carry.
 
 ## CIRCUIT
-Only appears when [PWR SHARE](#pwr-share) is set to **Master** or a [CIRCT MET](#circuit-met) is configured, in **Smart** or **Solar** mode. Set the max current the EVSE circuit can handle (power sharing): 10-200A. When no [CIRCT MET](#circuit-met) is configured, it will only limit the total current the **Master** is using for itself and other connected SmartEVSEs.
+Only appears when [PWR SHARE](#pwr-share) is set to **Master** or a [CIRCT MET](#circt-met) is configured, in **Smart** or **Solar** mode. Set the max current the EVSE circuit can handle (power sharing): 10-200A. When no [CIRCT MET](#circt-met) is configured, it will only limit the total current the **Master** is using for itself and other connected SmartEVSEs.
 
 ## START
 Only shown when [MODE](#mode) is set to **Solar** and [PWR SHARE](#pwr-share) is set to **Disabled** or **Master**. Set the current at which the EV should start solar charging: -0 to -48A (sum of all phases).
@@ -311,78 +311,357 @@ For user experiences with backend providers, see [OCPP Backends](ocpp.md).
 For the specification of the REST API, see [REST API](REST_API.md)
 
 # MQTT API
-Your SmartEVSE can now export the most important data to your MQTT-server. Just fill in the configuration data on the webserver and the data will automatically be announced to your MQTT server.
 
-You can easily show all the MQTT topics published:
-```
-mosquitto_sub -v -h ip-of-mosquitto-server -u username -P password  -t '#'
-```
+SmartEVSE can publish charging status, meter readings and other information to an MQTT broker. It can also receive commands and external meter readings via MQTT. This allows integrations with Home Assistant, Node-RED and other MQTT clients without polling the REST API.
 
-You can feed the SmartEVSE data by publishing to a topic:
-```
-mosquitto_pub  -h ip-of-mosquitto-server -u username -P password -t 'SmartEVSE-xxxxx/Set/CurrentOverride' -m 150
-```
-...where xxxxx your SmartEVSE's serial number, will set your Override Current to 15.0A.
+## MQTT configuration
 
-Valid topics you can publish to are:
-```
-/Set/Mode
-/Set/CurrentOverride
-/Set/CurrentMaxSumMains
-/Set/CPPWMOverride
-/Set/MainsMeter
-/Set/EVMeter
-/Set/HomeBatteryCurrent
-/Set/RequiredEVCCID
-/Set/ColorOff
-/Set/ColorNormal
-/Set/ColorSmart
-/Set/ColorSolar
-/Set/CableLock
-/Set/EnableC2  0 "Not present", 1 "Always Off", 2 "Solar Off", 3 "Always On", 4 "Auto" ; do not change during charging to prevent unexpected errors of your EV!
-               You can send either the number or the string, SmartEVSE will accept both!
-/Set/RFID      Hex string representing RFID card UID (12 or 14 hex characters for 6 or 7 byte UIDs)
-               Example: "112233445566" (6 bytes) or "11223344556677" (7 bytes)
-               This will simulate an RFID card swipe and start/stop a charging session using all existing RFID checks
-               (whitelist verification, OCPP authorization, etc.)
-```
-Your mains kWh meter data can be fed with:
-```
-mosquitto_pub  -h ip-of-mosquitto-server -u username -P password -t 'SmartEVSE-xxxxx/Set/MainsMeter' -m L1:L2:L3
-```
-...where L1 - L3 are the currents in deci-Ampères. So 100 means 10.0A importing, -5 means 0.5A exporting.
-...These should be fed at least ervery 10 seconds.
+Open the SmartEVSE web interface and configure the MQTT connection. You need a reachable MQTT broker, such as Mosquitto.
 
-OR it can be fed with:
-```
-mosquitto_pub  -h ip-of-mosquitto-server -u username -P password -t 'SmartEVSE-xxxxx/Set/MainsMeter' -m L1:L2:L3:P:E
+| Setting | Description |
+| --- | --- |
+| Enable MQTT | Enable or disable the connection to your broker. |
+| Broker address | Hostname or IPv4 address, up to 65 bytes. Set the port and TLS separately. |
+| Port | Broker port, `1`–`65535`. Clear the field before saving to use `1883` without TLS or `8883` with TLS. |
+| Username | Broker username, if required, up to 64 bytes. |
+| Password | Broker password, if required, up to 128 bytes. Leaving this field empty in the web interface keeps the saved password, if any. |
+| TLS | Enable an encrypted connection on firmware using the ESP MQTT client. The alternative Mongoose MQTT client uses plain MQTT. |
+| CA certificate | With TLS enabled, paste the CA certificate in PEM format for your broker. Saving an empty certificate field uses the built-in Let's Encrypt ISRG Root X1. |
+| Topic prefix | Unique prefix for this device. Leave empty to use `SmartEVSE/<serial number>` (for example, `SmartEVSE/12345`). |
+
+Use a different prefix for every SmartEVSE connected to the same broker. The web interface limits the prefix to 32 bytes. When MQTT is enabled, use nonempty topic levels separated by `/` and omit `+`, `#` and control characters.
+
+The firmware uses `SmartEVSE/<serial number>` when no prefix is stored or when you save an empty field. A firmware upgrade reuses any saved prefix verbatim, including `SmartEVSE-<serial number>` on older installations. On upgrade from firmware without the Enable MQTT setting, a saved broker address enables MQTT.
+
+After saving, check the connection status in the web interface. When connected, SmartEVSE automatically publishes Home Assistant MQTT discovery messages. See [Integration with Home Assistant](#integration-with-home-assistant).
+
+Use the prefix shown in the web interface in your automations. If you change it, update your subscribers and publishers to match.
+
+## Testing your MQTT connection
+
+MQTT Explorer is a graphical MQTT client for Windows, macOS and Linux. Connect it to the broker configured in SmartEVSE and look for your device's topic prefix in the topic tree, such as `SmartEVSE/12345`. You can inspect incoming messages and publish test messages. [Download MQTT Explorer](https://mqtt-explorer.com/#download)
+
+The examples below use the Mosquitto command-line clients (`mosquitto_sub` and `mosquitto_pub`). Set the broker details and device prefix to match your installation. For a TLS broker, also set the appropriate port and certificate options for these clients. Omit the username and password options if your broker does not require authentication.
+
+```bash
+BROKER=192.168.1.10
+PORT=1883
+MQTT_USER='username'
+MQTT_PASSWORD='password'
+PREFIX='SmartEVSE/12345'
+
+mosquitto_sub -v -h "$BROKER" -p "$PORT" -u "$MQTT_USER" -P "$MQTT_PASSWORD" -t "$PREFIX/#"
 ```
 
-...where L1 - L3 are the currents in deci-Ampères. So 100 means 10.0A.
-...where P is the Power in W,
-...where E is the Energy in Wh.
+This subscribes to all topics for the selected SmartEVSE. Use `SmartEVSE/#` to monitor devices that use the default prefix, or `#` to monitor all ordinary topics on the broker.
 
+The topic `$PREFIX/connected` reports `online` when SmartEVSE connects. The broker publishes the registered `offline` Last Will after an unexpected disconnect. The ESP MQTT client also attempts to publish `offline` before closing its connection. These messages are retained. The Last Will may take some time to appear after a network failure. To verify that live data is being received, also check a periodically updated topic, such as `$PREFIX/ESPUptime`.
 
-Your EV kWh meter data can be fed with:
+> [!TIP]
+> If no live messages arrive, check the broker address, port, authentication, TLS settings, topic prefix and broker access permissions. The broker must allow SmartEVSE to subscribe to its command topics and publish its status and discovery topics.
+
+## MQTT topic reference
+
+All topic names below are relative to the configured prefix. For example, `/Set/Mode` refers to `SmartEVSE/12345/Set/Mode` when the default prefix for serial number 12345 is used. Topic names and text payloads are case-sensitive.
+
+Payloads are plain text (including numbers), not JSON. Unless otherwise specified, currents are expressed in deciamperes (dA): `10 dA = 1 A`, so `160` represents 16.0 A. Power is expressed in watts (W) and energy in watt-hours (Wh).
+
+### Command topics (subscribe)
+
+SmartEVSE subscribes to `<prefix>/Set/#` with QoS 1. Publish to the following topics to control the charger or supply external measurements. QoS 1 confirms MQTT delivery, not whether the firmware accepted a command; check the corresponding state topic where available.
+
+Use non-retained messages for commands and live meter readings. A retained command could be replayed after reconnecting, and a retained measurement could be mistaken for a fresh reading.
+
+#### Charging and control
+
+| Topic | Accepted payload | Description / example |
+| --- | --- | --- |
+| `/Set/Mode` | `Off`, `Normal`, `Smart`, `Solar`, `Pause` | Set the operating mode or charging access. Example: `Smart`. Selecting `Solar` clears the current override. |
+| `/Set/CurrentOverride` | Integer, dA | Override the charging current in Normal or Smart mode, within the configured minimum and maximum current. `150` = 15 A; `0` clears the override. A nonzero override is not accepted on a Power Share node. |
+| `/Set/CurrentMaxSumMains` | `0` or integer `10`–`600`, A | Set the [CAPACITY](#capacity) limit (sum of currents across all three mains phases). `60` = 60 A total; `0` disables the limit. Not accepted on a Power Share node. Unlike most current topics, this uses whole amperes. |
+| `/Set/CustomButton` | `On`, `Off` | Set the custom button state. Example: `On`. |
+| `/Set/CableLock` | `0`, `1` | Set the permanent cable lock: `1` keeps the cable locked, `0` allows normal automatic locking/unlocking. Requires supported lock hardware. |
+| `/Set/EnableC2` | `0`–`4` or the corresponding text | Configure the second contactor: `0` = `Not present`, `1` = `Always Off`, `2` = `Solar Off`, `3` = `Always On`, `4` = `Auto`. Example: `Auto`. |
+| `/Set/CPPWMOverride` | `-1`, `0`–`1024` | Override the Control Pilot PWM value. `-1` releases the override, `0` disconnects the pilot, positive values set the raw PWM duty value (1024 = 100%). Advanced use only. |
+| `/Set/RFID` | 12 or 14 hexadecimal characters | Submit a 6- or 7-byte RFID UID for normal RFID processing. Example: `112233445566`. Requires an enabled RFID reader. |
+
+> [!WARNING]
+> Do not change the second contactor configuration while charging. The Control Pilot PWM override is an advanced diagnostic control, not a substitute for normal charge-current control. Use `/Set/CurrentOverride` for normal current control.
+
+#### External meters and home battery
+
+| Topic | Accepted payload | Description / example |
+| --- | --- | --- |
+| `/Set/MainsMeter` | `L1:L2:L3` or `L1:L2:L3:P:E` | Mains measurements. Example: `120:-30:80`. Requires Mains Meter = API and a standalone or master controller. |
+| `/Set/EVMeter` | `L1:L2:L3:P:E` | EV charging meter measurements. Example: `160:160:160:11040:2500`. Requires EV Meter = API. |
+| `/Set/CircuitMeter` | `L1:L2:L3` | Circuit current measurements. Example: `180:120:95`. Requires Circuit Meter = API. |
+| `/Set/HomeBatteryCurrent` | Signed integer, dA | Total home battery current. `100` = charging at 10 A; `-50` = discharging at 5 A. Used for Solar mode compensation, not accepted on a Power Share node. |
+
+For meter payloads, `L1`, `L2` and `L3` are the currents per phase in dA, `P` is power in W and `E` is cumulative imported energy in Wh. See [Feeding external meter readings](#feeding-external-meter-readings) for details and update intervals.
+
+#### LED colors
+
+All color commands accept three comma-separated integers (`R,G,B`) in the range 0–255. Their corresponding published state topics use the same format.
+
+| Topic | Description | Example payload |
+| --- | --- | --- |
+| `/Set/ColorOff` | Off mode color | `255,0,0` |
+| `/Set/ColorNormal` | Normal mode color | `0,0,255` |
+| `/Set/ColorSmart` | Smart mode color | `0,255,0` |
+| `/Set/ColorSolar` | Solar mode color | `255,255,0` |
+| `/Set/ColorCustom` | Custom LED color | `128,0,255` |
+
+### Published topics (state)
+
+SmartEVSE publishes the following topics with QoS 0. Most state and measurement values are refreshed approximately every 11 seconds and may be published sooner after a state change or command. Connection and Home Assistant discovery messages are published when connecting, rather than as part of the periodic state update.
+
+The **Retained** column indicates whether the broker stores the last published value for new subscribers. A retained value is not proof that the device is currently connected or that the measurement is fresh. Check `/connected` and live updates as appropriate.
+
+Some topics are published only when the corresponding hardware or meter is configured, or when data is available. The **Condition** column identifies these cases; `—` means no additional condition in the MQTT publisher.
+
+#### Charging status and settings
+
+| Topic | Payload / unit | Description | Retained | Condition |
+| --- | --- | --- | --- | --- |
+| `/Mode` | `Off`, `Normal`, `Smart`, `Solar`, `Pause` (or `N/A`) | Current operating mode/access state. | Yes | — |
+| `/Access` | `Allow`, `Deny`, `Pause` (or `N/A`) | Charging access status. | Yes | — |
+| `/State` | Text | Human-readable charging state, e.g. `Ready to Charge`, `Connected to EV`, `Charging`. | Yes | — |
+| `/StateID` | Text | Internal charging state name, e.g. `A`, `B`, `C`, `B1`, `C1`; not a numeric ID. | Yes | — |
+| `/Error` | Text | Current error indication, e.g. `None`, `Communication Error`. | Yes | — |
+| `/EVPlugState` | `Connected`, `Disconnected` | EV connection detected via the Control Pilot. | Yes | — |
+| `/ChargeCurrent` | dA | Allocated charging current (not measured EV current). | Yes | — |
+| `/ChargeCurrentOverride` | dA | Current override; `0` means no override. | Yes | — |
+| `/MaxCurrent` | dA | Configured maximum charging current. | Yes | — |
+| `/NrOfPhases` | Integer | Number of charging phases. | Yes | — |
+| `/MaxSumMains` | A | Configured total mains current limit; `0` disables it. | Yes | — |
+| `/MaxSumMainsTime` | min | Configured time limit for exceeding the total mains current limit. | Yes | — |
+| `/SolarStopTimer` | s | Solar charging stop timer. | No | — |
+| `/LoadBl` | Integer | Power Share role: `0` standalone, `1` master, `2`–`8` nodes 1–7. | Yes | — |
+| `/EnableC2` | Text | Second contactor setting (see command topic). | Yes | — |
+| `/CustomButton` | `On`, `Off` | Custom button state. | No | — |
+| `/CustomButtonPressTime` | ms | Time between pressing and releasing the configured switch input. | No | Switch input release |
+| `/CableLock` | `0`, `1` | Cable lock setting, not a physical lock position sensor. | Yes | Lock hardware configured |
+
+#### Mains meter
+
+| Topic | Unit | Description | Retained | Condition |
+| --- | --- | --- | --- | --- |
+| `/MainsCurrentL1` | dA | Mains current on L1 after any home battery compensation. | No | Mains meter |
+| `/MainsCurrentL2` | dA | Mains current on L2 after any home battery compensation. | No | Mains meter |
+| `/MainsCurrentL3` | dA | Mains current on L3 after any home battery compensation. | No | Mains meter |
+| `/MainsImportActiveEnergy` | Wh | Cumulative imported energy. | No | Mains meter, nonzero value |
+| `/MainsExportActiveEnergy` | Wh | Cumulative exported energy. | No | Mains meter, nonzero value |
+
+#### EV meter
+
+| Topic | Unit | Description | Retained | Condition |
+| --- | --- | --- | --- | --- |
+| `/EVCurrentL1` | dA | Measured EV current on L1. | No | EV meter |
+| `/EVCurrentL2` | dA | Measured EV current on L2. | No | EV meter |
+| `/EVCurrentL3` | dA | Measured EV current on L3. | No | EV meter |
+| `/EVChargePower` | W | Measured EV charging power (all phases). | No | EV meter |
+| `/EVEnergyCharged` | Wh | Energy charged during the current/last EV connection. | Yes | EV meter |
+| `/EVTotalEnergyCharged` | Wh | Cumulative net energy (import minus export). | No | EV meter, nonzero value |
+| `/EVImportActiveEnergy` | Wh | Cumulative imported energy. | No | EV meter, nonzero value |
+| `/EVExportActiveEnergy` | Wh | Cumulative exported energy. | No | EV meter, nonzero value |
+
+#### Circuit meter and home battery
+
+| Topic | Unit | Description | Retained | Condition |
+| --- | --- | --- | --- | --- |
+| `/CircuitCurrentL1` | dA | Circuit current on L1. | No | Circuit meter |
+| `/CircuitCurrentL2` | dA | Circuit current on L2. | No | Circuit meter |
+| `/CircuitCurrentL3` | dA | Circuit current on L3. | No | Circuit meter |
+| `/CircuitPower` | W | Circuit power. | No | Circuit meter |
+| `/CircuitTotalEnergy` | Wh | Circuit net energy (import minus export). | No | Circuit meter |
+| `/CircuitImportActiveEnergy` | Wh | Cumulative imported circuit energy. | No | Circuit meter, nonzero value |
+| `/CircuitExportActiveEnergy` | Wh | Cumulative exported circuit energy. | No | Circuit meter, nonzero value |
+| `/HomeBatteryCurrent` | dA | Last supplied total home battery current. | No | Battery update timestamp present |
+
+When Circuit Meter = API, MQTT supplies only the three phase currents. The circuit power and energy topics are not populated by `/Set/CircuitMeter` and may remain zero or unchanged. A mains power value can be supplied via `/Set/MainsMeter`, but there is no corresponding mains power topic in the periodic MQTT publisher.
+
+#### Connection and diagnostics
+
+| Topic | Payload / unit | Description | Retained | Condition |
+| --- | --- | --- | --- | --- |
+| `/connected` | `online`, `offline` | MQTT availability. See [Testing your MQTT connection](#testing-your-mqtt-connection). | Yes | Connection events |
+| `/ESPTemp` | °C | EVSE temperature. | No | — |
+| `/ESPUptime` | s | Time since boot. | No | — |
+| `/WiFiSSID` | Text | Wi-Fi network name. | Yes | — |
+| `/WiFiBSSID` | Text | Wi-Fi access point MAC address. | Yes | — |
+| `/WiFiRSSI` | dBm | Wi-Fi received signal strength. | No | — |
+| `/OCPP` | `Enabled`, `Disabled` | OCPP configuration status. | Yes | — |
+| `/OCPPConnection` | `Connected`, `Disconnected` | OCPP backend connection status. | No | — |
+| `/RFID` | Text | RFID reader status, e.g. `Not Installed` or `Ready to read card`. | Yes | — |
+| `/RFIDLastRead` | Hexadecimal UID | Last RFID card data. | Yes | RFID reader enabled |
+| `/PairingPin` | Text | SmartEVSE app pairing PIN (may be empty). | Yes | — |
+
+#### LED colors
+
+| Topic | Payload | Description | Retained | Condition |
+| --- | --- | --- | --- | --- |
+| `/LEDColorOff` | `R,G,B` | Off mode color. | Yes | — |
+| `/LEDColorNormal` | `R,G,B` | Normal mode color. | Yes | — |
+| `/LEDColorSmart` | `R,G,B` | Smart mode color. | Yes | — |
+| `/LEDColorSolar` | `R,G,B` | Solar mode color. | Yes | — |
+| `/LEDColorCustom` | `R,G,B` | Custom LED color. | Yes | — |
+
+#### Home Assistant discovery
+
+SmartEVSE also publishes retained MQTT discovery messages with QoS 0 under `homeassistant/<component>/<topic prefix>-<entity>/config`. For discovery with a custom prefix, use one or two topic levels made up of letters `A`–`Z` or `a`–`z`, digits, hyphens and underscores. The firmware inserts the prefix directly into the discovery topic. The JSON payload describes the entity, its topics and availability. Some published device topics have no discovery entity.
+
+See the [Home Assistant MQTT integration documentation](https://www.home-assistant.io/integrations/mqtt/#discovery-topic) for discovery topic rules. The optional [APP SERVR](#app-servr) connection uses its own `SmartEVSE-<serial number>` prefix on `mqtt.smartevse.nl`.
+
+## MQTT examples
+
+The following shell function uses the broker settings from [Testing your MQTT connection](#testing-your-mqtt-connection). It sends non-retained commands with QoS 1:
+
+```bash
+publish() {
+  mosquitto_pub -h "$BROKER" -p "$PORT" -u "$MQTT_USER" -P "$MQTT_PASSWORD" \
+    -q 1 -t "$PREFIX/Set/$1" -m "$2"
+}
 ```
-mosquitto_pub  -h ip-of-mosquitto-server -u username -P password -t 'SmartEVSE-xxxxx/Set/EVMeter' -m L1:L2:L3:P:E
-```
-...where L1 - L3 are the currents in deci-Ampères. So 100 means 10.0A.
-...where P is the Power in W,
-...where E is the Energy in Wh.
 
-You can simulate an RFID card swipe via MQTT to start/stop a charging session:
-```
-mosquitto_pub  -h ip-of-mosquitto-server -u username -P password -t 'SmartEVSE-xxxxx/Set/RFID' -m '112233445566'
-```
-...where 112233445566 is the hex representation of your RFID card's UID (6 byte example).
-...For a 7 byte UID, use 14 hex characters (e.g., '11223344556677').
-...The RFID will be processed using all existing checks: whitelist verification, OCPP authorization, etc.
-...Swiping the same card again will typically stop the session (behavior depends on RFID Reader mode setting).
+The examples below are independent. Execute only the commands appropriate for your installation.
 
-You can find test scripts in the [test directory](https://github.com/SmartEVSE/SmartEVSE-3/tree/master/SmartEVSE-3/test) that feed EV and MainsMeter data to your MQTT server.
+To monitor selected state topics, for example the charging state and measured EV current on L1:
 
-The `/Set/CurrentMaxSumMains` topic can be used to set the [CAPACITY](#capacity) setting.
+```bash
+mosquitto_sub -v -h "$BROKER" -p "$PORT" -u "$MQTT_USER" -P "$MQTT_PASSWORD" \
+  -t "$PREFIX/State" -t "$PREFIX/EVCurrentL1"
+```
+
+A value of `160` on `EVCurrentL1` means 16.0 A; the topic is only published when an EV meter is configured.
+
+### Controlling the charger
+
+```bash
+# Select Smart mode
+publish Mode Smart
+
+# Override current to 15 A (Normal or Smart mode)
+publish CurrentOverride 150
+
+# Clear the override
+publish CurrentOverride 0
+
+# Set the combined mains current limit to 60 A
+publish CurrentMaxSumMains 60
+
+# Pause charging
+publish Mode Pause
+```
+
+### Feeding external meter readings
+
+For each external meter, select `API` as the corresponding meter type in SmartEVSE before sending measurements. A payload must contain the expected number of colon-separated integers, using `0` for an unused phase when it is known to carry no current.
+
+Send fresh readings periodically, even if they have not changed. Do not send stale or fabricated readings when the external meter is unavailable. Use an interval of 1–5 seconds for responsive load balancing and send mains readings at least every 10 seconds. The inbound measurements have their own timeouts.
+
+| Input | Current range per phase | Firmware timeout |
+| --- | --- | --- |
+| Mains meter | -199.9 to +199.9 A | 11 s |
+| EV meter | 0 to 99.9 A | 64 s |
+| Circuit meter | -199.9 to +199.9 A | 20 s |
+
+The timeout is refreshed when a valid set of phase currents is received. These limits are firmware input-validation limits, not recommended electrical operating limits. Always configure the actual installation limits separately.
+
+#### Mains meter
+
+Send the total net current at the grid connection for each phase. Positive values indicate import and negative values indicate export.
+
+```bash
+# L1 = 12.0 A import, L2 = 3.0 A export, L3 = 8.0 A import
+publish MainsMeter '120:-30:80'
+
+# Optionally include 3,900 W of power and 125,000 Wh of cumulative import
+publish MainsMeter '120:-30:80:3900:125000'
+
+# Supply currents and cumulative energy, leaving power unchanged
+publish MainsMeter '120:-30:80:-1:125000'
+```
+
+Use either three or five fields. In the five-field form, use `-1` for unavailable power or energy; these fields will not be updated. Negative power values are not accepted as measurements by this MQTT input. The supplied energy is cumulative imported energy, not net energy; the API does not accept a separate export energy counter.
+
+For the `/power_day` history, supply both power and cumulative imported energy in the five-field form. The history is updated when the energy field is valid and the device clock is synchronized.
+
+#### EV meter
+
+Send the measured current of the EV on each phase, its total charging power and cumulative imported meter energy. All five fields are required.
+
+```bash
+# 16 A on each phase, 11,040 W, cumulative import of 25,000 Wh
+publish EVMeter '160:160:160:11040:25000'
+
+# Single-phase charging; power and energy are unavailable
+publish EVMeter '160:0:0:-1:-1'
+```
+
+Use `-1` for unknown power or energy. A `-1` current is not a valid current reading: if any phase current is invalid, the three currents and their timeout are not updated, although valid power and energy fields may still be processed. The energy counter is the meter's cumulative import, not the energy of the current charging session; SmartEVSE derives session energy itself.
+
+#### Circuit meter
+
+Send the measured current for the circuit being limited, including the loads that share its current capacity. Configure the appropriate CIRCUIT current limit in SmartEVSE.
+
+```bash
+# L1 = 18.0 A, L2 = 12.0 A, L3 = 9.5 A
+publish CircuitMeter '180:120:95'
+```
+
+The CircuitMeter MQTT interface accepts three phase currents only; it does not accept power or energy fields. Use actual circuit measurements, not merely the EV charging current when other loads share the circuit.
+
+The [test directory](../SmartEVSE-3/test) contains scripts for feeding mains, EV and circuit meter data. They use the default `SmartEVSE/<serial number>` prefix. Adjust their topics if your device uses a different prefix.
+
+### Sending home battery current
+
+```bash
+# Total battery current: charging at 10 A
+publish HomeBatteryCurrent 100
+
+# Total battery current: discharging at 5 A
+publish HomeBatteryCurrent -50
+```
+
+Send the total battery current in dA, not a colon-separated list of phase currents. The compensation is only used in Solar mode. Send fresh values at least every 10 seconds (preferably more often); the current implementation clears the value when it is more than 60 seconds old when processing battery current. See [Home Battery Integration](#home-battery-integration) for the compensation strategy.
+
+### LED colors and other controls
+
+```bash
+publish ColorOff '255,0,0'
+publish ColorNormal '0,0,255'
+publish ColorSmart '0,255,0'
+publish ColorSolar '255,255,0'
+publish ColorCustom '128,0,255'
+publish CustomButton On
+publish CustomButton Off
+
+# Set the cable lock setting, if supported by the hardware
+publish CableLock 1
+
+# Select automatic contactor control (only when not charging)
+publish EnableC2 Auto
+
+# Release an existing Control Pilot PWM override
+publish CPPWMOverride -1
+```
+
+### RFID
+
+With the RFID reader enabled, publish the UID of an authorized card as a hexadecimal string, without spaces or separators:
+
+```bash
+# 6-byte UID (12 hexadecimal characters)
+publish RFID '112233445566'
+
+# 7-byte UID (14 hexadecimal characters)
+publish RFID '11223344556677'
+```
+
+The UID goes through the same checks as a physical card swipe, including the local whitelist or OCPP authorization where configured. In charging authorization modes, sending the same authorized UID again can stop the session, depending on the reader mode. Use your own authorized card UID in place of the examples.
+
+> [!IMPORTANT]
+> Access to the MQTT command topics allows control of charging and submission of measurements and RFID data. Restrict publish permissions to trusted clients, use authentication and enable TLS where appropriate. Protect sensitive published data such as RFID UIDs and pairing PINs. Do not expose an unauthenticated broker to the internet.
 
 # Multiple SmartEVSE controllers on one mains supply (Power Share)
 Up to eight SmartEVSE modules can share one mains supply.
@@ -408,16 +687,16 @@ Up to eight SmartEVSE modules can share one mains supply.
 # Home Battery Integration
 In a normal EVSE setup, a sensorbox is used to read the P1 information to deduce if there is sufficient solar energy available. This however can give unwanted results when also using a home battery as this will result in one battery charging the other one.
 
-For this purpose the settings endpoint allows you to pass through the battery current information:
+Send the battery current using MQTT [`/Set/HomeBatteryCurrent`](#sending-home-battery-current) or REST [`POST /currents`](REST_API.md#post-currents).
 * A positive current means the battery is charging
 * A negative current means the battery is discharging
 
 The battery current must be expressed in deci-Ampères. So 100 means charging with 10.0A, -5 means discharging with 0.5A.
 The EVSE will use the battery current to neutralize the impact of a home battery on the P1 information.
 
-**Regular updates from the consumer are required to keep this working as values cannot be older than 11 seconds.**
+**Send fresh battery current readings at least every 10 seconds. The firmware clears the battery current when it is more than 60 seconds old during battery current processing.**
 
-**The battery currents are ONLY taken into account in Solar mode!!
+**Home battery compensation applies in Solar mode.**
 
 ### Example
 * Home battery is charging at 2300W -> 10A

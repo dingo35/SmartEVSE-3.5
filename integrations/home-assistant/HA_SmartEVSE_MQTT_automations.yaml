@@ -9,7 +9,7 @@
 # 1. In Home Assistant, go to Settings > Automations & Scenes > Create Automation
 # 2. Click "Edit in YAML" and paste each automation below
 # 3. Or manually add these to your automations.yaml file
-# 4. Update the MQTT topic from "SmartEVSE-XXXXX" to match your device hostname
+# 4. Replace "SmartEVSE/XXXXX" with the MQTT topic prefix shown in your SmartEVSE web interface
 # 5. Adjust the entity_id values to match your sensors (meter_active_power_l*, etc.)
 # 6. Save and test the automations
 #
@@ -38,7 +38,7 @@ trigger:
 action:
   - service: mqtt.publish
     data:
-      topic: "SmartEVSE-XXXXX/Set/MainsMeter"
+      topic: "SmartEVSE/XXXXX/Set/MainsMeter"
       payload: |-
         {{
           ((states('sensor.meter_active_power_l1') | float(0) / states('sensor.on_grid_l1_voltage') | float(0)) * (-1) * 10) | round(0) | int
@@ -68,7 +68,7 @@ trigger:
 action:
   - service: mqtt.publish
     data:
-      topic: "SmartEVSE-XXXXX/Set/HomeBatteryCurrent"
+      topic: "SmartEVSE/XXXXX/Set/HomeBatteryCurrent"
       payload: "{{ (states('sensor.battery_current') | float(0) * 10 * (-1)) | int }}"
 
 ---
@@ -81,7 +81,7 @@ action:
 #    - sensor.battery_current (your battery/inverter current)
 #
 # 2. MQTT Topic:
-#    Replace "SmartEVSE-XXXXX" with your actual SmartEVSE hostname or identifier
+#    Use the configured MQTT topic prefix, shown in your SmartEVSE web interface
 #
 # 3. Trigger Timing:
 #    The "for: seconds: 1" prevents rapid updates; adjust as needed

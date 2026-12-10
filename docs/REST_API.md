@@ -8,24 +8,30 @@ curl -X GET http://ipaddress/settings
 
 will give output like:
 ```
-{"version":"21:02:46 @Jan  3 2024","mode":"OFF","mode_id":0,"car_connected":false,"wifi":{"status":"WL_CONNECTED","ssid":"wifi_nomap_EXT","rssi":-82,"bssid":"28:87:BA:D6:B9:DE"},"evse":{"temp":16,"temp_max":60,"connected":false,"access":false,"mode":1,"loadbl":0,"pwm":1024,"solar_stop_timer":0,"state":"Ready to Charge","state_id":0,"error":"None","error_id":0,"rfid":"Not Installed"},"settings":{"charge_current":0,"override_current":0,"current_min":6,"current_max":16,"current_main":25,"current_max_circuit":16,"current_max_sum_mains":600,"solar_max_import":9,"solar_start_current":29,"solar_stop_time":10,"enable_C2":"Always On","modem":"Not present","mains_meter":"InvEastrn","starttime":0,"stoptime":0,"repeat":0},"mqtt":{"host":"10.0.0.28","port":1883,"topic_prefix":"SmartEVSE-51446","username":"homeassistant","password_set":true,"status":"Connected"},"home_battery":{"current":0,"last_update":0},"ev_meter":{"description":"Eastron3P","address":11,"import_active_power":0,"total_kwh":5670.1,"charged_kwh":0,"currents":{"TOTAL":1,"L1":0,"L2":0,"L3":1},"import_active_energy":5670.1,"export_active_energy":0},"mains_meter":{"import_active_energy":8614.8,"export_active_energy":5289.3},"phase_currents":{"TOTAL":75,"L1":57,"L2":6,"L3":12,"last_data_update":1704535684,"charging_L1":false,"charging_L2":false,"charging_L3":false,"original_data":{"TOTAL":75,"L1":57,"L2":6,"L3":12}},"backlight":{"timer":0,"status":"OFF"}}
+{"version":"21:02:46 @Jan  3 2024","mode":"OFF","mode_id":0,"car_connected":false,"wifi":{"status":"WL_CONNECTED","ssid":"wifi_nomap_EXT","rssi":-82,"bssid":"28:87:BA:D6:B9:DE"},"evse":{"temp":16,"temp_max":60,"connected":false,"access":false,"mode":1,"loadbl":0,"pwm":1024,"solar_stop_timer":0,"state":"Ready to Charge","state_id":0,"error":"None","error_id":0,"rfid":"Not Installed"},"settings":{"charge_current":0,"override_current":0,"current_min":6,"current_max":16,"current_main":25,"current_max_circuit":16,"current_max_sum_mains":600,"solar_max_import":9,"solar_start_current":29,"solar_stop_time":10,"enable_C2":"Always On","mains_meter":"InvEastrn","starttime":0,"stoptime":0,"repeat":0},"mqtt":{"enabled":true,"host":"10.0.0.28","port":1883,"topic_prefix":"SmartEVSE/51446","username":"homeassistant","password_set":true,"tls":false,"status":"Connected","last_error":"None","connected_since":1704535600,"last_connect_attempt":1704535599,"smartevse_server":false},"home_battery":{"current":0,"last_update":0},"ev_meter":{"description":"Eastron3P","address":11,"import_active_power":0,"total_kwh":5670.1,"charged_kwh":0,"currents":{"TOTAL":1,"L1":0,"L2":0,"L3":1},"import_active_energy":5670.1,"export_active_energy":0},"mains_meter":{"import_active_energy":8614.8,"export_active_energy":5289.3},"phase_currents":{"TOTAL":75,"L1":57,"L2":6,"L3":12,"last_data_update":1704535684,"charging_L1":false,"charging_L2":false,"charging_L3":false,"original_data":{"TOTAL":75,"L1":57,"L2":6,"L3":12}},"backlight":{"timer":0,"status":"OFF"}}
 ```
 
 This output is often used to add to your bug report, so the developers can see your configuration.
 
 ## MQTT status fields
 
-The `mqtt` object contains the following status fields:
+`GET /settings` returns an `mqtt` object. Its `topic_prefix` field contains the configured broker prefix, which defaults to `SmartEVSE/<serial number>`.
+
+Connection status fields:
+
+* enabled
+
+&emsp;&emsp;Boolean indicating whether MQTT is enabled in the configuration. A broker host is also required to connect.
 
 * status
 
 &emsp;&emsp;Connection status with the MQTT broker:
 <br>&emsp;&emsp;Disabled: MQTT is disabled or no MQTT host is configured
-<br>&emsp;&emsp;Connecting: waiting for the first connection attempt to complete
+<br>&emsp;&emsp;Connecting: waiting for the first connection after startup or a settings change
 <br>&emsp;&emsp;Connected: connected to the MQTT broker
 <br>&emsp;&emsp;Error: connection failed or was lost; SmartEVSE keeps retrying, see `last_error`
 
-&emsp;&emsp;In older firmware versions the status was either Connected or Disconnected. Disconnected is no longer used.
+&emsp;&emsp;Older firmware returned Connected or Disconnected. When supporting both versions, use `status == "Connected"` to detect an active broker connection.
 
 * last_error
 
@@ -34,7 +40,7 @@ The `mqtt` object contains the following status fields:
 
 * connected_since
 
-&emsp;&emsp;Unix timestamp (seconds) of the current connection, 0 when not connected or when the time was not yet synchronized.
+&emsp;&emsp;Unix timestamp (seconds) of the current connection. If the device connects before its clock is synchronized, it reports 0 until synchronization and then records the synchronization time. When disconnected, it reports 0.
 
 * last_connect_attempt
 
