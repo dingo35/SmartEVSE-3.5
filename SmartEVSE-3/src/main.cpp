@@ -1459,7 +1459,7 @@ void Timer1S_singlerun(void) {
     } else
         EVMeter.setTimeout(COMM_EVTIMEOUT);
 
-    if (CircuitMeter.Type) {
+    if (CircuitMeter.Type && LoadBl < 2) {
         if ( CircuitMeter.Timeout == 0 && !(ErrorFlags & CIRCUIT_NOCOMM) && Mode != MODE_NORMAL) {
             setErrorFlags(CIRCUIT_NOCOMM);
             setStatePowerUnavailable();
