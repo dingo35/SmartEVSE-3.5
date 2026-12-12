@@ -192,12 +192,10 @@ static void mqttRecordAttempt() {
 }
 
 static void mqttRecordConnected() {
-    const uint32_t now = mqttTimestamp();
     portENTER_CRITICAL(&mqttStatusMux);
     if (mqttAttemptStarted) {
         mqttRuntime.status = MqttStatus::Connected;
         mqttRuntime.last_error = MqttError::None;
-        mqttRuntime.connected_since = now;
         mqttAttemptFailed = false;
     }
     portEXIT_CRITICAL(&mqttStatusMux);
@@ -209,7 +207,6 @@ static void mqttRecordError(MqttError error, bool startupFailure = false) {
     if (mqttRuntime.status != MqttStatus::Disabled && (mqttAttemptStarted || startupFailure)) {
         mqttRuntime.status = MqttStatus::Error;
         mqttRuntime.last_error = error;
-        mqttRuntime.connected_since = 0;
         mqttAttemptFailed = true;
     }
     portEXIT_CRITICAL(&mqttStatusMux);
@@ -224,7 +221,6 @@ static void mqttRecordDisconnected() {
                 ? MqttError::ConnectionLost : MqttError::Unknown;
         }
         mqttRuntime.status = MqttStatus::Error;
-        mqttRuntime.connected_since = 0;
         mqttAttemptFailed = true;
     }
     portEXIT_CRITICAL(&mqttStatusMux);
@@ -2476,7 +2472,7 @@ static void fn_http_server(struct mg_connection *c, int ev, void *ev_data) {
 // turns out getLocalTime only checks if the current year > 2016, and if so, decides NTP must have synced;
 // this callback function actually checks if we are synced!
 // NOTE: This callback is called EVERY time SNTP syncs (every 3 hours), not just the first time!
-void timeSyncCallback(struct timeval *tv)
+void timeSyncCallback(struct timeval *)
 {
     // WARNING: Do NOT add \n to this log message! This callback runs in lwIP SNTP task context.
     // Adding \n causes RemoteDebug to immediately flush the buffer via TelnetClient.print(),
@@ -2491,13 +2487,6 @@ void timeSyncCallback(struct timeval *tv)
         MQTTclientSmartEVSE.connect();
     }
 #endif
-    // Fill a missing connection time using the synchronized clock supplied by SNTP.
-    const uint32_t now = static_cast<uint32_t>(tv->tv_sec);
-    portENTER_CRITICAL(&mqttStatusMux);
-    if (mqttRuntime.status == MqttStatus::Connected && mqttRuntime.connected_since == 0) {
-        mqttRuntime.connected_since = now;
-    }
-    portEXIT_CRITICAL(&mqttStatusMux);
 #endif
     LocalTimeSet = true;
 }

@@ -73,7 +73,6 @@ enum class MqttError {
 struct MqttRuntimeState {
     MqttStatus status = MqttStatus::Disabled;
     MqttError last_error = MqttError::None;
-    uint32_t connected_since = 0;
     uint32_t last_connect_attempt = 0;
 };
 

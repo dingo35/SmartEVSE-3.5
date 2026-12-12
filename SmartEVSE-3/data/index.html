@@ -480,7 +480,6 @@ function renderMqttStatus(mqtt) {
   const broker = mqtt.host ? mqtt.host + ":" + mqtt.port : "";
   const host = connectionHost(mqtt.host);
   const attempt = mqttTime(mqtt.last_connect_attempt);
-  const since = mqttTime(mqtt.connected_since);
   $("mqtt-state").dataset.status = status;
   $("mqtt-state-icon").textContent = { Disabled: "−", Connecting: "…", Connected: "✓", Error: "!" }[status];
   $("mqtt-state-title").textContent = { Disabled: "Disabled", Connecting: "Connecting…", Connected: host ? "Connected to " + host : "Connected", Error: "Connection failed" }[status];
@@ -488,9 +487,9 @@ function renderMqttStatus(mqtt) {
   $("mqtt-state-detail").textContent = status === "Connected" ? ""
     : status === "Connecting" ? (broker ? "Trying " + broker : "Waiting for broker settings")
     : status === "Error" ? (errors[mqtt.last_error] || errors.Unknown) : "MQTT is turned off";
-  $("mqtt-state-meta").textContent = status === "Connected"
-    ? (since ? "Connected since " + since : "")
-    : status === "Error" ? "Retrying automatically · " + (attempt ? "Last attempt: " + attempt : "Configuration remains saved") : "";
+  $("mqtt-state-meta").textContent = status === "Error"
+    ? "Retrying automatically · " + (attempt ? "Last attempt: " + attempt : "Configuration remains saved")
+    : "";
   $("mqtt-discovery-note").classList.toggle("hidden", status !== "Connected");
 }
 

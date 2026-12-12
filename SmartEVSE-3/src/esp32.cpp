@@ -1667,7 +1667,6 @@ bool handle_URI(struct mg_connection *c, struct mg_http_message *hm,  webServerR
         const MqttRuntimeState mqttState = mqttGetRuntimeState();
         doc["mqtt"]["status"] = mqttStatusToString(mqttState.status);
         doc["mqtt"]["last_error"] = mqttErrorToString(mqttState.last_error);
-        doc["mqtt"]["connected_since"] = mqttState.connected_since;
         doc["mqtt"]["last_connect_attempt"] = mqttState.last_connect_attempt;
         doc["mqtt"]["smartevse_server"] = MQTTSmartServer;
 #endif
