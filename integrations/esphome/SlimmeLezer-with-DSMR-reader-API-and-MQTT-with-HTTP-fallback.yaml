@@ -10,7 +10,7 @@
 # 1) Fill in secrets: wifi_ssid, wifi_password, api_key, mqtt_broker, mqtt_username, mqtt_password.
 # 2) Set dsmr_reader_url and dsmr_reader_token secrets for your DSMR reader API.
 # 3) Update the SmartEVSE HTTP fallback IP (currently 192.168.xx.xx) in the last interval block.
-# 4) Adjust the SmartEVSE MQTT topic to match your charger.
+# 4) Replace "SmartEVSE/6360" with the MQTT topic prefix shown in your SmartEVSE web interface.
 # 5) Verify UART RX pin and baud rate match your P1 wiring.
 #
 substitutions:
@@ -333,7 +333,7 @@ interval:
           then:
             # Preferred path: publish mains currents via MQTT
             - mqtt.publish:
-                topic: "SmartEVSE-6360/Set/MainsMeter"
+                topic: "SmartEVSE/6360/Set/MainsMeter"
                 # Payload format: "L1:L2:L3" where each value is in 0.1A units (int)
                 # Example: "-12:0:34" means -1.2A, 0.0A, 3.4A
                 payload: !lambda |-
