@@ -2211,7 +2211,7 @@ static unsigned int LedPwm = 0;                                                /
         RedPwm = ColorOff[0];
         GreenPwm = ColorOff[1];
         BluePwm = ColorOff[2];
-    } else if (ErrorFlags || ChargeDelay) {                                 // Waiting for Solar power or not enough current to start charging
+    } else if (!LedMode && (ErrorFlags || ChargeDelay)) {                                 // Waiting for Solar power or not enough current to start charging
             LedCount += 2;                                                  // Slow blinking.
             if (LedCount > 230) LedPwm = WAITING_LED_BRIGHTNESS;            // LED 10% of time on, full brightness
             else LedPwm = 0;
