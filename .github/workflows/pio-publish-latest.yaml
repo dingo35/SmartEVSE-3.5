@@ -1,0 +1,54 @@
+# Uploads the firmware of a stable release to S3, when it is published or when a
+# pre-release is changed into a release. Demoting a release does not trigger this.
+#
+# <owner>_<tag>_firmware[.debug].signed.bin   what current firmware downloads
+# <owner>_firmware[.debug].signed.bin         for firmware from before versioned downloads,
+#                                             holds the latest stable release
+#
+# To stop supporting old firmware, remove this step:
+#   "Upload unversioned files to S3, for old firmware"
+# but keep those two files on S3, so that devices still on old firmware can get a version
+# that downloads by version number and upgrade from there.
+
+name: Publish stable firmware
+
+on:
+  release:
+    types: [released]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # For a release event, GITHUB_REF_NAME is the tag of the release that triggered it
+      - name: Download the released firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" -R ${{ github.repository }} -p '*-dist.zip' -O dist.zip
+          unzip dist.zip -d dist
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: eu-west-2
+
+      - name: Upload versioned files to S3
+        run: |
+          aws s3 cp ./dist/firmware.debug.signed.bin "s3://smartevse-3/${{ github.repository_owner }}_${GITHUB_REF_NAME}_firmware.debug.signed.bin"
+          aws s3 cp ./dist/firmware.signed.bin "s3://smartevse-3/${{ github.repository_owner }}_${GITHUB_REF_NAME}_firmware.signed.bin"
+
+      # Skipped unless this is the latest release, so publishing an older one cannot downgrade
+      - name: Upload unversioned files to S3, for old firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh release view -R ${{ github.repository }} --json tagName -q .tagName)
+          if [ "$latest" = "$GITHUB_REF_NAME" ]; then
+            aws s3 cp ./dist/firmware.debug.signed.bin s3://smartevse-3/${{ github.repository_owner }}_firmware.debug.signed.bin
+            aws s3 cp ./dist/firmware.signed.bin s3://smartevse-3/${{ github.repository_owner }}_firmware.signed.bin
+          fi

@@ -195,10 +195,13 @@ function loadVersion() {
 }
 
 
+// owner -> tag of its latest release, as shown on the page; the device downloads exactly this one
+const latest = {};
+
 function ghLatest(owner, repo, elId) {
   fetch("https://api.github.com/repos/" + owner + "/" + repo + "/releases/latest")
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status))))
-    .then((j) => { $id(elId).textContent = j.tag_name; })
+    .then((j) => { latest[owner] = j.tag_name; $id(elId).textContent = j.tag_name; })
     .catch(() => { $id(elId).textContent = "offline?"; });
 }
 
@@ -251,7 +254,7 @@ function enableButtons() {
 function updateFw(owner, dbg) {
   ["fw-fact", "fw-fact-dbg", "fw-comm", "fw-comm-dbg"].forEach((id) => ($id(id).disabled = true));
   updateStartStamp = Date.now();
-  fetch("/autoupdate?owner=" + owner + "&debug=" + dbg)
+  fetch("/autoupdate?owner=" + owner + "&debug=" + dbg + "&version=" + encodeURIComponent(latest[owner]))
     .then((r) => r.json())
     .then(() => {
       setStatus("Starting update&hellip;");
