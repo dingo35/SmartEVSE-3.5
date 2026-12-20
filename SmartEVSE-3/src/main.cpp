@@ -1011,10 +1011,14 @@ void CalcBalancedCurrent(char mod) {
         } //end MODE_SOLAR
         else { // MODE_SMART
         // New EVSE charging, and only if we have active EVSE's
-            if (mod && ActiveEVSE) {                                            // if we have an ActiveEVSE and mod=1, we must be Master, so MaxCircuit has to be
-                                                                                // taken into account
-
-                IsetBalanced = min((MaxMains * 10) - Baseload, (MaxCircuit * 10 ) - Baseload_Circuit ); //assume the current should be available on all 3 phases
+            // New EVSE charging: start from the current that is actually available.
+            // Standalone (LoadBl 0) calls this on B->C before BalancedState[0] is C, so ActiveEVSE is still 0 there;
+            // without this the start current was the IsetBalanced that kept growing while the EV was not charging
+            // (up to MAX), so the EV started at full current and only came down when the mains went over the limit.
+            if (mod && (ActiveEVSE || LoadBl == 0)) {
+                IsetBalanced = (MaxMains * 10) - Baseload;                      //assume the current should be available on all 3 phases
+                if ((LoadBl == 0 && CircuitMeter.Type) || LoadBl == 1)          // Conditions in which MaxCircuit has to be considered
+                    IsetBalanced = min((int) IsetBalanced, (MaxCircuit * 10 ) - Baseload_Circuit);
                 if (MaxSumMains)
                     IsetBalanced = min((int) IsetBalanced, ((MaxSumMains * 10) - Isum) / ((LoadBl == 0 && Nr_Of_Phases_Charging == 1) ? 1 : 3)); //per phase that is switched (3 when load balancing)
                 _LOG_V("Checkpoint 3 Smart Isetbalanced=%d.%d A, IsumImport=%d.%d, Isum=%d.%d, ImportCurrent=%u.\n", IsetBalanced/10, abs(IsetBalanced%10), IsumImport/10, abs(IsumImport%10), Isum/10, abs(Isum%10), ImportCurrent);
