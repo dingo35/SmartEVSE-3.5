@@ -392,7 +392,7 @@ Use non-retained messages for commands and live meter readings. A retained comma
 
 | Topic | Accepted payload | Description / example |
 | --- | --- | --- |
-| `/Set/MainsMeter` | `L1:L2:L3` or `L1:L2:L3:P:E` | Mains measurements. Example: `120:-30:80`. Requires Mains Meter = API and a standalone or master controller. |
+| `/Set/MainsMeter` | `L1:L2:L3`, `L1:L2:L3:P:E` or `L1:L2:L3:P:E:V` | Mains measurements. Example: `120:-30:80`. `V` is the optional L1 voltage in dV, used by the capacity modes. Requires Mains Meter = API and a standalone or master controller. |
 | `/Set/EVMeter` | `L1:L2:L3:P:E` | EV charging meter measurements. Example: `160:160:160:11040:2500`. Requires EV Meter = API. |
 | `/Set/CircuitMeter` | `L1:L2:L3` | Circuit current measurements. Example: `180:120:95`. Requires Circuit Meter = API. |
 | `/Set/HomeBatteryCurrent` | Signed integer, dA | Total home battery current. `100` = charging at 10 A; `-50` = discharging at 5 A. Used for Solar mode compensation, not accepted on a Power Share node. |
@@ -582,7 +582,16 @@ publish MainsMeter '120:-30:80:3900:125000'
 publish MainsMeter '120:-30:80:-1:125000'
 ```
 
-Use either three or five fields. In the five-field form, use `-1` for unavailable power or energy; these fields will not be updated. Negative power values are not accepted as measurements by this MQTT input. The supplied energy is cumulative imported energy, not net energy; the API does not accept a separate export energy counter.
+Optionally, add the voltage of L1 in dV as a sixth field (`2324` means 232.4 V):
+
+```bash
+# As above, with L1 at 232.4 V
+publish MainsMeter '120:-30:80:3900:125000:2324'
+```
+
+The capacity modes (Flanders and Interval) use this voltage instead of 230 V to convert their power limit into MaxSumMains, when it is recent (less than 60 seconds old) and plausible (180–270 V); otherwise they use 230 V as before. With a HomeWizard P1 meter (Mains Meter = HomeWizrd) the voltage is read automatically (`active_voltage_l1_v`). `/settings` shows the last measured value as `mains_voltage` and the voltage in use as `capacity_voltage`.
+
+Use three, five or six fields. In the five-field form, use `-1` for unavailable power or energy; these fields will not be updated. Negative power values are not accepted as measurements by this MQTT input. The supplied energy is cumulative imported energy, not net energy; the API does not accept a separate export energy counter.
 
 For the `/power_day` history, supply both power and cumulative imported energy in the five-field form. The history is updated when the energy field is valid and the device clock is synchronized.
 
