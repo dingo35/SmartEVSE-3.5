@@ -3,9 +3,8 @@
 // Layered probes every 20 s (2 consecutive failures = dead path):
 //   - TCP connect to our own station IP (lwIP loopback, no radio): catches
 //     lwIP/PCB/listener wedges.
-//   - TCP connect to the gateway (full radio path): catches ARP death and
-//     the classic WiFi RX/TX wedge. A RST counts as alive (a reply came
-//     back); only timeouts count as dead.
+//   - ARP lookup of the gateway (Layer 2, no radio service dependency):
+//     catches the classic WiFi RX/TX wedge. No stable ARP entry = failure;
 // A recovery is reported to the caller (netwatchdog_tick returns 2), which
 // performs the single shared wifiDriverReload(). The WiFi-stall detector in
 // network_common.cpp owns the "no IP at all" state; this watchdog only runs

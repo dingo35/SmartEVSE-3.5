@@ -9,6 +9,8 @@
 
 #if SMARTEVSE_VERSION >= 30
 
+#include <esp_netif_net_stack.h>
+#include <lwip/etharp.h>
 #include <lwip/sockets.h>
 
 static uint32_t nw_recoveries = 0;
@@ -27,11 +29,9 @@ void netwatchdog_selftest_counters(uint32_t *ok, uint32_t *fails, uint32_t *reco
 
 unsigned long netwatchdog_ticks(void) { return nw_ticks; }
 
-// TCP probe to a LAN destination. Non-blocking; a wedged path times out in
-// the select window. A refusal (RST) also proves the path — a reply came
-// back through the radio. Used for two targets: our own station IP (lwIP
-// loops it back internally — catches PCB/listener wedges without radio) and
-// the gateway (full radio path — catches ARP death, RX/TX wedge).
+// TCP probe to our own station IP. lwIP loops it back internally — catches
+// PCB/listener wedges without touching the radio. A RST also proves the
+// stack is alive.
 static bool nw_tcp_test(uint32_t dst_ip) {
     int s = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s < 0) return false;
@@ -53,8 +53,7 @@ static bool nw_tcp_test(uint32_t dst_ip) {
         if (r <= 0) { lwip_close(s); return false; }
         int err = 0; socklen_t el = sizeof(err);
         lwip_getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el);
-        // connected or refused both prove the path (a RST is a reply through
-        // the radio); anything else means the path is dead
+        // connected or refused both prove the local stack is alive
         if (err != 0 && err != ECONNREFUSED) { lwip_close(s); return false; }
     } else if (r != 0 && errno != ECONNREFUSED) {
         lwip_close(s);
@@ -62,6 +61,27 @@ static bool nw_tcp_test(uint32_t dst_ip) {
     }
     lwip_close(s);
     return true;
+}
+
+// Gateway liveness via ARP (runs on the tcpip thread).
+// The gateway must answer ARP for routing to work, no firewall drops it.
+struct nw_arp_ctx { esp_netif_t *netif; uint32_t gw; bool alive; };
+
+static esp_err_t nw_arp_cb(void *arg) {
+    nw_arp_ctx *c = (nw_arp_ctx *)arg;
+    struct netif *n = (struct netif *)esp_netif_get_netif_impl(c->netif);
+    ip4_addr_t gw; gw.addr = c->gw;
+    struct eth_addr *mac = NULL;
+    const ip4_addr_t *ip = NULL;
+    c->alive = !n || etharp_find_addr(n, &gw, &mac, &ip) >= 0;
+    if (!c->alive) etharp_request(n, &gw);
+    return ESP_OK;
+}
+
+static bool nw_gateway_alive(esp_netif_t *netif, uint32_t gw) {
+    nw_arp_ctx c = { netif, gw, false };
+    esp_netif_tcpip_exec(nw_arp_cb, &c);
+    return c.alive;
 }
 
 int netwatchdog_tick(void) {
@@ -75,7 +95,7 @@ int netwatchdog_tick(void) {
     // Layered link probes every 20 s, one shared fail counter, 2 consecutive
     // failures = dead path:
     //   own station IP — loopback, no radio: catches lwIP/PCB/listener wedges
-    //   gateway        — full radio path: catches ARP death, RX/TX wedge
+    //   gateway        — ARP: catches RX/TX wedge (no service dependency)
     // No IP: not an error here — the WiFi-stall detector owns that state.
     uint32_t now2 = millis();
     if (now2 - nw_last_tcp >= 20000) {
@@ -85,7 +105,8 @@ int netwatchdog_tick(void) {
         bool ok = true;
         if (netif && esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr != 0) {
             ok = nw_tcp_test(info.ip.addr) &&
-                 (info.gw.addr == 0 || nw_tcp_test(info.gw.addr));
+                 (info.gw.addr == 0 || info.gw.addr == info.ip.addr ||
+                  nw_gateway_alive(netif, info.gw.addr));
         }
         if (!ok) {
             nw_tcp_fails++;

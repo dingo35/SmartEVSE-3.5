@@ -81,7 +81,7 @@ ShadowPreferences shadowPrefs;
 #define PREFS_PUT_STRING_IF_CHANGED(key, var) shadowPrefs.markString(key, &(var))
 
 uint16_t LCDPin = 0;                                                        // PINcode to operate LCD keys from web-interface
-uint8_t PIN_SW_IN, PIN_ACTA, PIN_ACTB, PIN_RCM_FAULT, PIN_RS485_RX; //these pins have to be assigned dynamically because of hw version v3.1
+uint8_t PIN_SW_IN, PIN_ACTA, PIN_ACTB, PIN_RCM_FAULT, PIN_RS485_RX, PIN_EXT; //these pins have to be assigned dynamically because of hw version v3.1
 
 extern esp_adc_cal_characteristics_t * adc_chars_CP;
 extern void setStatePowerUnavailable(void);
@@ -201,6 +201,7 @@ extern uint16_t firmwareUpdateTimer;
                                                                                 // FW_UPDATE_DELAY <= timer <= 0xffff means we are in countdown for checking
                                                                                 //                                              whether an update is necessary
 extern OneWire32& ds();
+extern bool ExtBuzzer(bool confirm);
 extern CapacityNode* first_interval;
 
 uint8_t OcppMode = OCPP_MODE; //OCPP Client mode. 0:Disable / 1:Enable
@@ -806,7 +807,7 @@ void SetupMQTTClient() {
         MQTTclient.announce("EV Remaining SoC", "sensor", SOC_PCT);
     }
     MQTTclient.announce("EV Time Until Full", "sensor",
-        ", \"device_class\":\"duration\", \"unit_of_measurement\":\"m\", \"value_template\":\"{{ none if (value | int == -1) else (value | int / 60) | round }}\"");
+        ", \"device_class\":\"duration\", \"unit_of_measurement\":\"min\", \"value_template\":\"{{ none if (value | int == -1) else (value | int / 60) | round }}\"");
     {
         const char *EN_OR_NONE = ", \"device_class\":\"energy\", \"unit_of_measurement\":\"Wh\", \"value_template\":\"{{ none if (value | int == -1) else (value | int) }}\"";
         MQTTclient.announce("EV Energy Capacity", "sensor", EN_OR_NONE);
@@ -1555,8 +1556,9 @@ bool handle_URI(struct mg_connection *c, struct mg_http_message *hm,  webServerR
         boolean evConnected = pilot != PILOT_12V;                    //when access bit = 1, p.ex. in OFF mode, the STATEs are no longer updated
 
         // Static doc: allocated once on first /settings GET, reused forever.
-        // Avoids ~3 KB heap churn every few seconds when the web statuspage polls.
-        static DynamicJsonDocument doc(3072); // https://arduinojson.org/v6/assistant/
+        // Four additional MQTT members need four 16-byte slots on ESP32.
+        // Keep the original 3072-byte pool's allowance for copied strings.
+        static DynamicJsonDocument doc(3072 + JSON_OBJECT_SIZE(4));
         doc.clear();
         doc["version"] = String(VERSION);
         doc["serialnr"] = serialnr;
@@ -1658,17 +1660,17 @@ bool handle_URI(struct mg_connection *c, struct mg_http_message *hm,  webServerR
 #endif
 
 #if MQTT
+        doc["mqtt"]["enabled"] = MQTTenabled;
         doc["mqtt"]["host"] = MQTTHost;
         doc["mqtt"]["port"] = MQTTPort;
         doc["mqtt"]["topic_prefix"] = MQTTprefix;
         doc["mqtt"]["username"] = MQTTuser;
         doc["mqtt"]["password_set"] = MQTTpassword != "";
         doc["mqtt"]["tls"] = MQTTtls;
-        if (MQTTclient.connected) {
-            doc["mqtt"]["status"] = "Connected";
-        } else {
-            doc["mqtt"]["status"] = "Disconnected";
-        }
+        const MqttRuntimeState mqttState = mqttGetRuntimeState();
+        doc["mqtt"]["status"] = mqttStatusToString(mqttState.status);
+        doc["mqtt"]["last_error"] = mqttErrorToString(mqttState.last_error);
+        doc["mqtt"]["last_connect_attempt"] = mqttState.last_connect_attempt;
         doc["mqtt"]["smartevse_server"] = MQTTSmartServer;
 #endif
         doc["ocpp"]["mode"] = OcppMode ? "Enabled" : "Disabled";
@@ -2522,7 +2524,7 @@ void ocppInit() {
     //load OCPP library modules: Mongoose WS adapter and Core OCPP library
 
     auto filesystem = MicroOcpp::makeDefaultFilesystemAdapter(
-            MicroOcpp::FilesystemOpt::Use_Mount_FormatOnFail // Enable FS access, mount LittleFS here, format data partition if necessary
+            MicroOcpp::FilesystemOpt::Use // Use the already mounted LittleFS, don't mount or format
             );
 
     OcppWsClient = new MicroOcpp::MOcppMongooseClient(
@@ -2992,6 +2994,7 @@ void ocppLoop() {
 
 
 void BuzzConfirmation (void) {
+    if (ExtBuzzer(true)) return;                            // reader on the EXT bus has its own buzzer
     if (!BuzzerPresent) return;
     ledcWriteTone(6, 2637); // E7
     ledcWrite(6, 128);      // Buzzer: 50% duty cycle
@@ -3005,6 +3008,7 @@ void BuzzConfirmation (void) {
 
 
 void BuzzError (void) {
+    if (ExtBuzzer(false)) return;                           // reader on the EXT bus has its own buzzer
     if (!BuzzerPresent) return;
     ledcWriteTone(6, 3136); // G7
     ledcWrite(6, 128);      // Buzzer: 50% duty cycle
@@ -3027,7 +3031,7 @@ void setup() {
         PIN_ACTB = PIN_ACTB_V31;
         PIN_RCM_FAULT = PIN_RCM_FAULT_V31;
         PIN_RS485_RX = PIN_RS485_RX_V31;
-        pinMode(PIN_EXT_V31, INPUT);
+        PIN_EXT = PIN_EXT_V31;                      // configured by OneWire32 (RMT)
         pinMode(PIN_BUZZER_V31, OUTPUT);
         digitalWrite(PIN_BUZZER_V31, LOW);
         ledcSetup(6, 4186, 8);                      // channel 6, 4kHz, 8bit
@@ -3040,6 +3044,7 @@ void setup() {
         PIN_ACTB = PIN_ACTB_V30;
         PIN_RCM_FAULT = PIN_RCM_FAULT_V30;
         PIN_RS485_RX = PIN_RS485_RX_V30;
+        PIN_EXT = 0xFF;                         // no EXT connector on v3.0
     }
     ds(); // initialize OneWire32 object on use, to avoid static initialization order fiasco
 
